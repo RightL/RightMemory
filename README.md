@@ -501,7 +501,7 @@ The system and domain maintenance skills let your host agent coordinate the requ
 
 ## Command Runtime
 
-Every executor uses the same submission and curation lifecycle. `curate begin` prepares a task without a model client, while `curate run` executes it with the configured role backend. Native assistant execution uses begin/delegate/complete. Optional source skills can call the same surface when installed manually.
+Every executor uses the same submission and curation lifecycle. `curate begin` prepares a task without a model client, while `curate run` executes it with the configured role backend. Native assistant execution uses begin/delegate/complete. With a configured executor, the parent commits its edits and returns its report. The runner closes the session before it publishes the commit and removes the worktree. Optional source skills can call the same surface when installed manually.
 
 ```bash
 rightmemory retrieve --session <agent-session-id> "find memory about the standalone mode"
@@ -664,7 +664,7 @@ an existing task do not wait for new candidates.
 
 `rightmemory curate status` reports pending evidence, waiting deadlines, and active tasks. A task retains
 its candidate identities across retries. After an interrupted completion or lost reply,
-inspect the same task and retry `complete`; a prepared result can publish without
+inspect the same task and retry `complete` for a native parent or `run` for a configured parent. A prepared result can publish without
 repeating semantic work. `effects_pending` likewise calls for completion recovery,
 not another model turn.
 

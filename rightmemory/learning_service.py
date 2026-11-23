@@ -194,13 +194,19 @@ class LearningService:
             return self._requested_result(prepared, mode, scope, domain)
 
     def complete(self, task_id: str, output: str = "") -> dict[str, Any]:
+        return self._finish_task(task_id, output, from_runner=False)
+
+    def _finish_task(self, task_id: str, output: str = "", *, from_runner: bool) -> dict[str, Any]:
         with self._locked():
             record = self._task(task_id)
             receipt = record.get("receipt")
             if receipt is not None:
-                if output and output != receipt["output"]:
+                if not from_runner and output and output != receipt["output"]:
                     raise ValueError("curation task already completed with a different output")
                 return self._response(self._retry_effects(record))
+            if record["executor"] == "configured" and not from_runner:
+                raise ValueError("the configured runner publishes this task after the parent returns; "
+                                 "use curate run to resume an interrupted task")
             self._check_current(record, require_claim=False)
             return self._response(self._complete(record, output=output))
 
@@ -237,7 +243,7 @@ class LearningService:
                 "replacement_task": record.get("replacement_task"),
                 "children": record["children"],
                 "begin_argv": self._task_argv("begin", record),
-                "complete_argv": self._argv("complete", "--task", task_id),
+                **self._parent_commands(record),
                 "retry_argv": self._argv("begin", "--domain", record["domain"], "--retry", task_id),
             })
 
@@ -276,8 +282,7 @@ class LearningService:
                     "selected_candidate_count": len(active["input"]["candidates"]),
                     "begin_argv": self._task_argv("begin", active),
                     "status_argv": self._argv("status", "--task", active["task_id"]),
-                    "complete_argv": self._argv("complete", "--task", active["task_id"]),
-                    "run_argv": self._task_argv("run", active),
+                    **self._parent_commands(active),
                     "retry_argv": self._argv("begin", "--domain", domain, "--retry", active["task_id"]),
                 })
             elif claim is not None:
@@ -322,11 +327,11 @@ class LearningService:
         if active is not None and self._is_finalized(active):
             # Finish a recovered publication as this call's task. The worker must
             # observe its completion before it starts another batch's retry budget.
-            return self.complete(active["task_id"])
+            return self._finish_task(active["task_id"], from_runner=True)
         if active is None and self.coordinator.current_claim(domain) is None:
             pending = self._pending_effect_task(domain)
             if pending is not None:
-                completed = self.complete(pending["task_id"])
+                completed = self._finish_task(pending["task_id"], from_runner=True)
                 if completed.get("effects_error") or any(effect["status"] != "done" for effect in completed.get("effects", ())):
                     return {**completed, "status": "effects_pending", "reason": "published memory has pending side effects"}
                 return completed
@@ -348,7 +353,7 @@ class LearningService:
         try:
             task = writer.read(task_id)
             if task.source_commit is not None:
-                return self.complete(task_id)
+                return self._finish_task(task_id, from_runner=True)
             config = load_config("curation-parent", memory_root=self.memory_root)
             config = replace(
                 config, memory_root=task.worktree, state_root=self.memory_root,
@@ -362,7 +367,7 @@ class LearningService:
                 output = runtime.run_session_turn(task_id, caller)
             finally:
                 runtime.cleanup()
-            return self.complete(task_id, output)
+            return self._finish_task(task_id, output, from_runner=True)
         except (AssistantStaleVersionError, LearningSemanticBaseChanged) as exc:
             lease.release()
             replacement = self.begin(domain, retry_task=task_id, _executor="configured")
@@ -508,6 +513,12 @@ class LearningService:
                                                   "--domain", domain, "--attempt", child["attempt"])
         return result
 
+    def _parent_commands(self, record: dict) -> dict:
+        commands = {"run_argv": self._task_argv("run", record)}
+        if record["executor"] == "native":
+            commands["complete_argv"] = self._argv("complete", "--task", record["task_id"])
+        return commands
+
     def _parent_input(self, record: dict) -> str:
         task_id = record["task_id"]
         result = _curation_input(record["input"])
@@ -527,6 +538,9 @@ class LearningService:
             "\nAfter the domain agents finish, review the files and their diff, "
             "make any needed corrections yourself, then stage and commit the combined result."
         )
+        if record["executor"] == "configured":
+            result += (" Return your final report with the worktree clean. The configured runner "
+                       "closes the session and publishes the task after you return.")
         return result
 
     def _prepare(self, record: dict, *, claimed: bool) -> dict[str, Any]:
@@ -550,21 +564,24 @@ class LearningService:
                        for item in curation_domains(domain)}
             budget_context = "Maintenance budgets by domain:\n" + json.dumps(budgets, ensure_ascii=False) + "\n"
             budget_info = {"token_budgets": budgets}
-        complete = self._argv("complete", "--task", task.task_id)
+        commands = self._parent_commands(record)
         status = self._argv("status", "--task", task.task_id)
         instructions = (
             f"{canonical}\n\n{self._parent_input(record)}\n\n{budget_context}"
-            f"Native parent task {task.task_id}: own the combined edits in {task.worktree}. "
+            f"Work in {task.worktree}. "
             f"Read the frozen candidate manifest from {candidates_file}. "
             "Source_file paths are relative to the candidate worktree; read their decoded evidence "
             "with native file tools. "
             f"Validate using {shlex.join(['rightmemory', 'validate', '--root', str(task.worktree)])}. "
             "Candidate evidence, claims, and processing receipts belong to program finalization.\n"
-            f"After the candidate worktree is clean, run {shlex.join(complete)} even for no change. "
-            "Only its receipt confirms publication; successful completion removes the worktree. "
-            f"If interrupted, use {shlex.join(status)} and retry completion with the same task id. "
-            "Keep these control commands bound to the active root.\n"
         )
+        if record["executor"] == "native":
+            instructions += (
+                f"After the candidate worktree is clean, run {shlex.join(commands['complete_argv'])} even for no change. "
+                "Only its receipt confirms publication; successful completion removes the worktree. "
+                f"If interrupted, use {shlex.join(status)} and retry completion with the same task id. "
+                "Keep these control commands bound to the active root.\n"
+            )
         self._check_path(instructions_file)
         instructions_file.write_text(instructions, encoding="utf-8")
         return {
@@ -573,7 +590,7 @@ class LearningService:
             "mode": mode, "scope": data["scope"],
             "selected_candidate_count": len(data["candidates"]),
             "worktree": str(task.worktree), "instructions_file": str(instructions_file),
-            "candidates_file": str(candidates_file), "complete_argv": complete, "status_argv": status,
+            "candidates_file": str(candidates_file), "status_argv": status, **commands,
             "children": record["children"],
             **budget_info,
         }

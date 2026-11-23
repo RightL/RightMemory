@@ -69,7 +69,7 @@ def register_curation_tools(
     def begin(domain: Literal["all", "memory", "guidance", "skills"] = "all", mode: Literal["update", "maintain"] = "update", scope: str = "", retry_task: str | None = None) -> CallToolResult:
         return _invoke(lambda: selected().begin(domain, mode=mode, scope=scope, retry_task=retry_task))
 
-    @server.tool(name="rightmemory_complete_curation", description="Validate and publish a prepared task; the program records domain completion and retires fully processed candidates. Retry the same task after interruption. " + ready_guidance, structured_output=False)
+    @server.tool(name="rightmemory_complete_curation", description="Validate and publish a prepared native task; the program records domain completion and retires fully processed candidates. Retry the same task after interruption. " + ready_guidance, structured_output=False)
     def complete(task_id: str, output: str = "") -> CallToolResult:
         return _invoke(lambda: selected().complete(task_id, output))
 

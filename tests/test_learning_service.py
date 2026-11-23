@@ -215,7 +215,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         return completed
 
     @contextlib.contextmanager
-    def _configured_executor(self, turn):
+    def _configured_executor(self, turn, *, on_cleanup=None):
         class Executor:
             def __init__(self, config, *, curation_mode, curation_task_id):
                 self.config = config
@@ -226,7 +226,8 @@ class LearningServiceTests(IsolatedWriteTestBase):
                 return turn(self.config, self.mode, self.task_id)
 
             def cleanup(self):
-                pass
+                if on_cleanup is not None:
+                    on_cleanup(self.config)
 
         with (
             patch("rightmemory.config.load_config", side_effect=lambda role, memory_root: RuntimeConfig(
@@ -705,9 +706,9 @@ class LearningServiceTests(IsolatedWriteTestBase):
             original(coordinator, *args, **kwargs)
             raise RuntimeError("lost reply")
 
-        with patch.object(LearningCoordinator, "finalize", lose_reply):
+        with self._configured_executor(lambda *_: "Reviewed"), patch.object(LearningCoordinator, "finalize", lose_reply):
             with self.assertRaisesRegex(RuntimeError, "lost reply"):
-                self.service.complete(task["task_id"])
+                self.service.run()
         self._submit("A separate later observation", "request-two")
         worker = CurationWorker(self.root)
         worker._write({"failures": {"all": {
@@ -735,6 +736,42 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertNotEqual(calls[0], task["task_id"])
         self.assertEqual(worker.status()["failures"], {})
         self.assertFalse(list_learning_candidates(self.root))
+
+    def test_configured_parent_keeps_worktree_through_cleanup_and_runner_publishes_once(self):
+        self._submit()
+        task = self.service.begin(_executor="configured")
+        task_id = task["task_id"]
+        worktree = Path(task["worktree"])
+        self._finish_children(task)
+        head = self._git("rev-parse", "HEAD")
+        cleanup_calls = []
+
+        def turn(config, _mode, current_task):
+            self.assertEqual(current_task, task_id)
+            self.assertEqual(config.memory_root, worktree)
+            with contextlib.redirect_stdout(io.StringIO()) as response:
+                code = curate_main(["--root", str(self.root), "complete", "--task", task_id])
+            self.assertNotEqual(code, 0)
+            self.assertIn("configured runner", json.loads(response.getvalue())["error"]["message"])
+            return "Reviewed material"
+
+        def cleanup(config):
+            cleanup_calls.append(config.memory_root)
+            self.assertTrue(worktree.is_dir())
+            self.assertEqual(self._git("rev-parse", "HEAD"), head)
+            self.assertEqual(self.service.status(task_id)["status"], "running")
+
+        for view in (task, self.service.status(task_id), self.service.notices()[0]):
+            self.assertNotIn("complete_argv", view)
+            self.assertIn("run_argv", view)
+        with self._configured_executor(turn, on_cleanup=cleanup):
+            receipt = self.service.run()
+        self.assertEqual(cleanup_calls, [worktree])
+        self.assertEqual(receipt["status"], "completed")
+        self.assertEqual(receipt["output"], "Reviewed material")
+        self.assertFalse(worktree.exists())
+        self.assertEqual(self.service.complete(task_id)["landed_commit"], receipt["landed_commit"])
+        self.assertEqual(self._git("rev-parse", "HEAD"), receipt["landed_commit"])
 
     def test_configured_parent_resumes_failed_task_and_runs_children_in_same_worktree(self):
         self._submit()
@@ -792,7 +829,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         for mode in ("standalone", "cli-agent"):
             with self.subTest(mode=mode):
                 candidate_id = self._submit(request=mode)
-                task = self.service.begin(_executor="configured")
+                task = self.service.begin()
                 task_id = task["task_id"]
                 worktree = Path(task["worktree"])
                 head = self._git("rev-parse", "HEAD")
