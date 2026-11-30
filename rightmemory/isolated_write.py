@@ -23,11 +23,13 @@ from .semantic_operation import (
 )
 from .graph import (
     MEMORY_DETAIL_FILE_RE,
+    MEMORY_SKILL_FILE_RE,
     PURSUIT_DETAIL_FILE_RE,
     GraphManifest,
     build_graph_manifest,
     remove_edge_targets,
 )
+from .learning import DOMAIN_ROLES, is_learning_path, is_learning_state_path, learning_write_path
 from .tools import (
     CORRECTIONS_PATH,
     FIXED_CORRECTION_COLLECTION_PATHS,
@@ -37,8 +39,6 @@ from .tools import (
     SHARED_VIEW_REGISTRY_PATH,
     MemoryTools,
 )
-from .update_coordination import UPDATE_RECORD_PATH_RE
-from .update_record import validate_update_records
 
 
 GIT_TIMEOUT_SECONDS = 30
@@ -49,6 +49,7 @@ PROTECTED_RIGHTMEMORY_PATHS = (
     *ACTIVE_MEMORY_WRITE_PATHS,
     *ACTIVE_PURSUIT_WRITE_PATHS,
     CORRECTIONS_PATH,
+    "learning",
 )
 INSIGHT_WRITE_PATHS = ("insight_logs/*.md",)
 LEGACY_ROOT_REFERENCE_PATHS = frozenset(
@@ -272,10 +273,6 @@ class IsolatedWriteSupervisor:
         operation_input: Mapping[str, Any] | None = None,
         effects_for_outcome: Callable[[tuple[str, ...], int], Iterable[OperationEffect]] | None = None,
         prepare_effects: Callable[[str, Path], None] | None = None,
-        prepare_managed_artifacts: Callable[
-            [Path, str, str | None, tuple[str, ...], Any], Iterable[str]
-        ]
-        | None = None,
         external_finalizer: str | None = None,
         check_current: Callable[[], None] | None = None,
     ) -> IsolatedWriteResult:
@@ -290,7 +287,6 @@ class IsolatedWriteSupervisor:
                 operation_input=operation_input,
                 effects_for_outcome=effects_for_outcome,
                 prepare_effects=prepare_effects,
-                prepare_managed_artifacts=prepare_managed_artifacts,
                 external_finalizer=external_finalizer,
                 check_current=check_current,
             )
@@ -304,7 +300,6 @@ class IsolatedWriteSupervisor:
                 operation_input=operation_input,
                 effects_for_outcome=effects_for_outcome,
                 prepare_effects=prepare_effects,
-                prepare_managed_artifacts=prepare_managed_artifacts,
                 external_finalizer=external_finalizer,
                 check_current=check_current,
             )
@@ -317,10 +312,6 @@ class IsolatedWriteSupervisor:
         operation_input: Mapping[str, Any] | None = None,
         effects_for_outcome: Callable[[tuple[str, ...], int], Iterable[OperationEffect]] | None = None,
         prepare_effects: Callable[[str, Path], None] | None = None,
-        prepare_managed_artifacts: Callable[
-            [Path, str, str | None, tuple[str, ...], Any], Iterable[str]
-        ]
-        | None = None,
         external_finalizer: str | None = None,
         check_current: Callable[[], None] | None = None,
     ) -> IsolatedWriteResult:
@@ -405,24 +396,6 @@ class IsolatedWriteSupervisor:
                     changed_paths = tuple(
                         sorted({path for commit in commits for path in self._commit_paths(worktree, commit)})
                     )
-                managed_paths: tuple[str, ...] = ()
-                if prepare_managed_artifacts is not None:
-                    managed_paths = self._prepare_managed_artifacts(
-                        worktree,
-                        start_head,
-                        commits[0] if commits else None,
-                        changed_paths,
-                        output,
-                        prepare_managed_artifacts,
-                        operation_id=operation_id,
-                    )
-                    if managed_paths:
-                        commits = [self._git_stdout(worktree, "rev-parse", "HEAD")]
-                        self._validate_candidate(
-                            worktree,
-                            commits,
-                            managed_paths=frozenset(managed_paths),
-                        )
                 if check_current is not None:
                     check_current()
                 if operation_store is not None and operation_id is not None:
@@ -525,11 +498,7 @@ class IsolatedWriteSupervisor:
                             raise MainMemoryDirtyError(dirty)
                         # Prepared outcomes can outlive a role-policy change.
                         # Recheck the current fence before publishing their saved tree.
-                        managed_paths = frozenset(
-                            path for path in self._commit_paths(self.memory_root, candidate)
-                            if self.role == "update" and _is_managed_update_artifact_path(path)
-                        )
-                        self._validate_commits(self.memory_root, [candidate], managed_paths=managed_paths)
+                        self._validate_commits(self.memory_root, [candidate])
                         if current_head == outcome.start_commit:
                             self._land_operation_commit(candidate)
                         else:
@@ -694,8 +663,6 @@ class IsolatedWriteSupervisor:
         self,
         worktree: Path,
         commits: list[str],
-        *,
-        managed_paths: frozenset[str] = frozenset(),
     ) -> None:
         if self.role in {"update", "pursuit-map"} and len(commits) > 1:
             raise RuntimeError(f"one {self.role} turn must land at most one commit")
@@ -706,7 +673,7 @@ class IsolatedWriteSupervisor:
             invalid_paths = {
                 path
                 for path in changed_paths
-                if path not in managed_paths and not self._is_role_write_path(path)
+                if not self._is_role_write_path(path)
             }
             if invalid_paths:
                 paths = ", ".join(sorted(invalid_paths))
@@ -720,22 +687,8 @@ class IsolatedWriteSupervisor:
         self,
         worktree: Path,
         commits: list[str],
-        *,
-        managed_paths: frozenset[str] = frozenset(),
     ) -> None:
-        self._validate_commits(worktree, commits, managed_paths=managed_paths)
-        if managed_paths:
-            if self.role != "update" or any(
-                not _is_managed_update_artifact_path(path) for path in managed_paths
-            ):
-                raise RuntimeError("runtime-managed Update artifacts use an invalid path")
-            if any(UPDATE_RECORD_PATH_RE.fullmatch(path) for path in managed_paths):
-                diagnostics = validate_update_records(worktree)
-                if diagnostics:
-                    raise RuntimeError(
-                        "invalid runtime-managed update record:\n"
-                        + "\n".join(f"- {item}" for item in diagnostics)
-                    )
+        self._validate_commits(worktree, commits)
         if self.role == "insight":
             return
         validation = MemoryTools(worktree, role=self.role).validate_memory(
@@ -744,63 +697,6 @@ class IsolatedWriteSupervisor:
         )
         if validation.startswith("validation failed:"):
             raise RuntimeError(validation)
-
-    def _prepare_managed_artifacts(
-        self,
-        worktree: Path,
-        start_commit: str,
-        candidate_commit: str | None,
-        changed_paths: tuple[str, ...],
-        output: Any,
-        prepare: Callable[[Path, str, str | None, tuple[str, ...], Any], Iterable[str]],
-        *,
-        operation_id: str | None,
-    ) -> tuple[str, ...]:
-        paths = tuple(
-            dict.fromkeys(
-                prepare(
-                    worktree,
-                    start_commit,
-                    candidate_commit,
-                    changed_paths,
-                    output,
-                )
-            )
-        )
-        if not paths:
-            return ()
-        if self.role != "update" or any(
-            not isinstance(path, str) or not _is_managed_update_artifact_path(path)
-            for path in paths
-        ):
-            raise RuntimeError("runtime-managed Update artifacts use an invalid path")
-        dirty = set(
-            _porcelain_paths(
-                self._git_stdout(worktree, "status", "--porcelain", "--untracked-files=all")
-            )
-        )
-        if dirty != set(paths):
-            detail = ", ".join(sorted(dirty ^ set(paths))) or "unknown paths"
-            raise RuntimeError(f"runtime-managed Update artifacts changed unexpected paths: {detail}")
-        self._run_git(worktree, "add", "-f", "-A", "--", *paths)
-        if candidate_commit is None:
-            if operation_id is None:
-                raise RuntimeError("a managed no-change Update artifact requires an operation id")
-            self._run_git(
-                worktree,
-                "commit",
-                "-m",
-                "\n".join(
-                    (
-                        "update: record no-change candidate batch",
-                        "",
-                        f"{OPERATION_TRAILER}: {operation_id}",
-                    )
-                ),
-            )
-        else:
-            self._run_git(worktree, "commit", "--amend", "--no-edit")
-        return paths
 
     def _rebase_operation_commit(self, worktree: Path, commit: str, new_base: str) -> str:
         self._run_git(worktree, "reset", "--hard", new_base)
@@ -846,6 +742,18 @@ class IsolatedWriteSupervisor:
         return None
 
     def _is_semantic_read_path(self, path: str) -> bool:
+        if self.role == "curation-parent" and is_learning_state_path(path):
+            return False
+        separate_domain_path = (
+            path.startswith("learning/")
+            or path in FIXED_CORRECTION_COLLECTION_PATHS or bool(MEMORY_SKILL_FILE_RE.fullmatch(path))
+        )
+        if self.role in {"update", "pruner"} and separate_domain_path:
+            return False
+        if self.role in {"guidance-curator", "skills-curator"} and separate_domain_path:
+            # Frozen inputs are checked separately; newly submitted evidence and
+            # the other curator's progress do not invalidate an in-flight task.
+            return self._is_role_write_path(path)
         return (
             self._is_graph_rightmemory_path(path)
             or path in FIXED_CORRECTION_COLLECTION_PATHS
@@ -855,6 +763,7 @@ class IsolatedWriteSupervisor:
                 SHARED_VIEW_REGISTRY_PATH,
                 SHARE_REGISTRY_PATH,
             }
+            or path.startswith("learning/")
             or bool(SHARED_VIEW_DEFINITION_FILE_RE.fullmatch(path))
             or bool(INSIGHT_LOG_FILE_RE.fullmatch(path))
         )
@@ -871,7 +780,7 @@ class IsolatedWriteSupervisor:
         if not paths:
             return
         # Inspect all paths in the same immutable commit with one Git process.
-        output = self._git_stdout(worktree, "ls-tree", "-z", commit, "--", *paths)
+        output = self._git_stdout(worktree, "ls-tree", "-r", "-z", commit, "--", *paths)
         entries = {}
         for record in output.split("\0"):
             if not record:
@@ -892,13 +801,23 @@ class IsolatedWriteSupervisor:
                 raise RuntimeError(f"memory path is not a regular file: {path}")
 
     def _is_role_write_path(self, path: str) -> bool:
+        if self.role == "curation-parent":
+            return any(IsolatedWriteSupervisor(self.memory_root, role)._is_role_write_path(path)
+                       for role in DOMAIN_ROLES.values())
+        if self.role in {"guidance-curator", "skills-curator"}:
+            domain = self.role.removesuffix("-curator")
+            if is_learning_state_path(path):
+                return False
+            return learning_write_path(domain, path) or (
+                domain == "guidance" and path in FIXED_CORRECTION_COLLECTION_PATHS
+            ) or (domain == "skills" and bool(MEMORY_SKILL_FILE_RE.fullmatch(path)))
         if self.role == "insight":
             return bool(INSIGHT_LOG_FILE_RE.fullmatch(path))
         if self.role == "pursuit-map":
             # Memory paths also require byte-exact mechanical repair proof below.
             return self._is_graph_rightmemory_path(path)
         if path in FIXED_CORRECTION_COLLECTION_PATHS:
-            return self.role in {"update", "sync-reconciler"}
+            return self.role == "sync-reconciler"
         if self.role == "sync-reconciler":
             return (
                 self._is_graph_rightmemory_path(path)
@@ -906,10 +825,14 @@ class IsolatedWriteSupervisor:
                 or path in {SHARED_VIEW_REGISTRY_PATH, SHARE_REGISTRY_PATH}
                 or bool(SHARED_VIEW_DEFINITION_FILE_RE.fullmatch(path))
                 or bool(INSIGHT_LOG_FILE_RE.fullmatch(path))
+                or (
+                    is_learning_path(path)
+                    and not is_learning_state_path(path)
+                )
             )
         return self.role in {"pruner", "update"} and (
             path == "MEMORY.md" or bool(MEMORY_DETAIL_FILE_RE.fullmatch(path))
-        )
+        ) and not MEMORY_SKILL_FILE_RE.fullmatch(path)
 
     def _is_graph_rightmemory_path(self, path: str) -> bool:
         if path in FIXED_CORRECTION_COLLECTION_PATHS:
@@ -1327,10 +1250,6 @@ def _safe_role_slug(role: str) -> str:
     if not slug:
         return "role"
     return slug[:48].rstrip(".-") or "role"
-
-
-def _is_managed_update_artifact_path(path: str) -> bool:
-    return UPDATE_RECORD_PATH_RE.fullmatch(path) is not None
 
 
 def _is_temp_branch_for_role(branch: str, role_slug: str) -> bool:

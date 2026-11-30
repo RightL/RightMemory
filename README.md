@@ -1,45 +1,38 @@
 # RightMemory
 
-**Durable Memory, a human-owned Pursuit map, and reusable Agent Corrections for AI coding agents.**
+**Context, guidance, and reusable work that help agents need less repeated direction.**
 
-RightMemory gives people and coding agents three semantic modules: durable context lives in Memory, the user's directions form a Pursuit map, and reusable cases of user redirection live in Agent Corrections. Memory and Pursuit are Markdown document trees in one addressable graph; Agent Corrections is a fixed, non-graph case library. Shared views provide controlled collaboration between RightMemory roots. The same context can move across sessions, devices, users, agent clients, and collaborating agent teams instead of living inside one vendor UI.
+RightMemory helps agents carry useful understanding from one session to the next: context about the user and other people, guidance learned from collaboration, and experience that makes complex work easier to repeat. One daily entry gathers and retrieves evidence; a parent coordinates three domain curators and reviews their combined result before publication. The user also owns a separate Pursuit map of ongoing directions.
 
-![How one RightMemory root works](docs/assets/rightmemory-single-root.svg)
-
-![How RightMemory roots collaborate](docs/assets/rightmemory-shared-roots.svg)
+Memory and Pursuit remain Markdown document trees in one addressable graph. Guidance, bounded correction cases, work experiences, and skills remain inspectable files alongside that graph. Shared views and Git sync support continuity across sessions, devices, clients, and collaborating teams.
 
 ## Why RightMemory
 
-Modern coding agents are strong inside a single conversation, then strangely forgetful in the next one. RightMemory treats memory as owned project and collaboration state:
-
-- **Multi-agent collaboration:** memory roots can share selected context, answer constrained questions, and exchange notes without exposing the whole private memory store.
-- **Three focused modules:** Memory and Pursuit use separate lifecycles inside one graph, while Agent Corrections preserves reusable concrete contrasts without turning them into graph content.
-- **Multi-device continuity:** the same memory can follow agents across laptops, desktops, clients, and project-specific roots.
-- **Clear ownership:** retrieval, unified updates, sync repair, direct maintenance, and reflection have explicit boundaries for the state they may change.
-- **Vendor-neutral command surface:** the Codex SDK and Claude Code CLI have built-in delegated execution today; Gemini CLI-style workflows and other command-capable agents can use the same `rightmemory` CLI or JSON-over-stdio daemon surface.
+- **Less repeated explanation:** preserve circumstances, choices, reasons, and relationships that help a later agent understand what matters.
+- **Work that can be repeated:** retain methods, result standards, human contributions, and resources that let a short later request produce a meaningful outcome.
+- **Learning during ordinary use:** capture plausible useful evidence without requiring a finished general rule or a manual review of every candidate.
+- **Clear ownership:** domain curators apply their learning cores; a parent owns the usefulness and coherence of their combined result in both update and maintenance.
+- **Portable, inspectable state:** retain natural-language files, relevant assets, provenance, and Git history across supported executors and devices.
 
 ## The RightMemory Semantic Model
 
-RightMemory is not only a place to store and retrieve context. Its semantic model defines what deserves preservation, where it belongs, how each kind of state evolves, and which roles may change it.
-
-| Module | What it preserves | What it is not |
+| Domain | What it preserves | Curator |
 | --- | --- | --- |
-| **Memory** | Durable context that should remain useful beyond the current task or session. | A transcript, task log, or record of everything that happened. |
-| **Pursuit** | Directions the user wants visible in a hierarchical map, with optional context needed to understand or enter them. | A backlog, task manager, work log, or record of completed work. |
-| **Agent Corrections** | Bounded, reusable cases in which the user redirected prior agent work. | A collection of every correction or a substitute for general behavior guidance. |
+| **Memory** | Ordinary context about the user, other people, projects, choices, and circumstances. | Memory curator and `maintain-rightmemory`. |
+| **Agent guidance** | Applicable behavioral guidance and useful concrete user-redirection cases. | Guidance curator and `maintain-agent-guidance`. |
+| **Work experience and skills** | Useful work cases, reusable methods, and supporting resources. | Skills curator and `maintain-work-skills`. |
 
-Memory and Pursuit form one addressable graph organized as two Markdown document trees. Agent Corrections remains a bounded, non-graph case library.
+Each domain uses one short shared core for candidate updates and requested broader maintenance. Pursuit remains the human-owned direction map; ordinary learning does not create or change map items.
 
 ### What Belongs Where?
 
-- Use **Memory** when durable context can materially improve future action, judgment, interpretation, or retrieval.
-- Add to **Pursuit** when the user chooses to represent a direction in the map.
-- Use **Agent Corrections** when a concrete user redirection forms a reusable case whose contrast would lose value if generalized away.
-- Store nothing when the evidence is transient, duplicated, insufficiently settled, or better preserved in project artifacts.
+All useful evidence enters through one `rightmemory submit` path. Memory, guidance, and skills inspect the same evidence through their respective cores, so the submitting agent does not need to decide its final lesson or destination. The parent reviews proposed retention and omission together before any domain's result reaches live state.
 
-Update reconciles Memory and Agent Correction evidence, or stores nothing. Pursuit changes come from the human editor or the explicitly requested `maintain-pursuit-map` workflow; ordinary agent activity does not change the map.
+The capture threshold is lower than the threshold for a stable generalization. Preserve a useful interaction even when recurrence or its broader meaning remains uncertain. Curators compare the evidence with current state, preserve scope, and decide whether to improve guidance, retain a concrete experience, develop a skill, or make no durable change.
 
-Canonical definitions and rules: [Memory Rules](rightmemory/reference/MEMORY_RULES.md), [Pursuit Rules](rightmemory/reference/PURSUIT_RULES.md), [Agent Corrections Rules](rightmemory/reference/AGENT_CORRECTION_MEMORY_RULES.md), and the [RightMemory Schema](rightmemory/reference/rightmemory-schema.md).
+Pending evidence is retrievable before curation. After all three domains finish, the program removes its raw source. Curators preserve independently useful context, concrete cases, or work experience in their own state, including material that does not yet support a general rule or polished skill. Agent Corrections remains the bounded Expression/Substance case library within the guidance domain.
+
+Canonical sources: [Memory core](rightmemory/reference/MEMORY_RULES.md), [Guidance core](rightmemory/reference/AGENT_GUIDANCE_RULES.md), [Work Skills core](rightmemory/reference/WORK_SKILLS_RULES.md), [Pursuit Rules](rightmemory/reference/PURSUIT_RULES.md), [Agent Corrections Rules](rightmemory/reference/AGENT_CORRECTION_MEMORY_RULES.md), and [Schema](rightmemory/reference/rightmemory-schema.md).
 
 ## Who It Is For
 
@@ -47,7 +40,7 @@ RightMemory is aimed at developers who spend serious time with coding agents and
 
 ## Quick Start
 
-To use your current assistant's native agents without a RightMemory model backend, follow [Assistant execution](docs/ASSISTANT_EXECUTION.md). It uses `rightmemory assistant`, a shared skill, and native file tools. Use the installer’s `--mode assistant` with explicit memory-root and skill-directory paths. The default installer paths below configure the existing internal runtime.
+To use your current assistant's native agents without a RightMemory model backend, follow [Assistant execution](docs/ASSISTANT_EXECUTION.md). It uses `rightmemory assistant context` for retrieval, the shared submit/curate controls, a daily skill, and native file tools. Use the installer’s `--mode assistant` with explicit memory-root and skill-directory paths. The default installer paths below configure the existing internal runtime.
 
 Install prerequisites:
 
@@ -84,7 +77,7 @@ cd RightMemory
 .\install.ps1
 ```
 
-The default install uses standalone mode, creates `~/.rightmemory`, installs the `rightmemory` CLI, and installs five skills into both `~/.codex/skills` and `~/.claude/skills`: `rightmemory-auto-orchestrator`, `maintain-pursuit-map`, `maintain-rightmemory`, `review-agent-guidance-inbox`, and `rightmemory-manager`. The three maintenance skills and Manager require explicit user requests; Manager acts as a long-lived coordination conversation for a Pursuit direction in Codex App. On Windows, `~` means your PowerShell home directory. Any agent that can run shell commands, including Gemini CLI-style workflows, can call the CLI directly; the packaged skill install currently targets Codex and Claude Code.
+The default install uses standalone mode, creates `~/.rightmemory`, installs the `rightmemory` CLI, and installs seven skills into both `~/.codex/skills` and `~/.claude/skills`: `rightmemory-auto-orchestrator`, `maintain-pursuit-map`, `maintain-rightmemory-system`, `maintain-rightmemory`, `maintain-agent-guidance`, `maintain-work-skills`, and `rightmemory-manager`. The maintenance skills and Manager handle explicit user requests; Manager acts as a long-lived coordination conversation for a Pursuit direction in Codex App. On Windows, `~` means your PowerShell home directory. Any agent that can run shell commands, including Gemini CLI-style workflows, can call the CLI directly; the packaged skill install currently targets Codex and Claude Code.
 
 If you want RightMemory roles to run through the Codex SDK or Claude Code CLI:
 
@@ -100,7 +93,7 @@ rightmemory doctor agent-cli
 
 Before using the internal runtime, configure its role backend in `<memory-root>/rightmemory.toml` (by default `~/.rightmemory/rightmemory.toml`). See [Standalone Config](#standalone-config) for model endpoints and credentials, or [CLI-Agent Config](#cli-agent-config) for Codex SDK / Claude Code CLI execution. The `rightmemory mcp` transport connects your host agent to this runtime; it does not replace the configured backend or use the host's model automatically. Native assistant execution instead uses `rightmemory assistant`, including its optional `assistant mcp` transport.
 
-For the internal runtime's MCP transport, follow [MCP setup](docs/MCP.md) to register `rightmemory mcp` as a local stdio server. Connect the server in your host and check its available tools: `rightmemory_retrieve`, `rightmemory_submit_update`, and `rightmemory_capture_guidance`. Seeing all three verifies tool discovery, not backend execution or a completed memory update. Do not also load a RightMemory orchestrator skill in that MCP conversation; command-only clients use the CLI skills instead.
+For the internal runtime's MCP transport, follow [MCP setup](docs/MCP.md) to register `rightmemory mcp` as a local stdio server. It exposes two tools: `rightmemory_retrieve` and the unified `rightmemory_submit`. Successful submission returns empty success; retrieval returns context and actionable warnings without routine curation notices. Use the CLI for curation inspection, maintenance, recovery, and withdrawal. Tool discovery does not verify backend execution or a completed update. Do not also load a RightMemory orchestrator skill in that MCP conversation; command-only clients use the CLI skills instead.
 
 After connecting MCP, add a short instruction to your agent guidance file, such as
 `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code:
@@ -129,53 +122,20 @@ rightmemory watch start
 
 ## Demo Flow
 
-![RightMemory terminal demo](docs/assets/rightmemory-demo.svg)
+A typical conversation asks a new agent to continue work or repeat a familiar task. The daily entry retrieves relevant Memory, guidance, experiences, skills, and raw evidence, then applies them to the current request.
 
-A typical RightMemory turn looks like this:
+At a natural boundary, the daily entry submits useful evidence once. A configured worker runs a parent when evidence is ready; native execution delegates that parent through the current assistant. The parent coordinates domain contributions and reviews their combined value. An accepted submission confirms capture; parent completion confirms publication. Ordinary MCP keeps successful capture quiet, while the CLI provides inspection and recovery. Fully processed raw candidates leave current retrieval, while useful retained material remains.
 
-```text
-You ask a coding agent:
-  "Continue the sync work from last time."
-
-The selected orchestrator conditionally calls:
-  rightmemory retrieve --session <id> "project sync decisions and open issues"
-
-RightMemory returns:
-  deterministic source Markdown selected from Memory, Pursuit, linked resources,
-  shared views, and relevant Agent Corrections
-
-At a natural boundary, once evidence clears the admission bar:
-  rightmemory-orchestrator proposes a submission and waits for approval
-  or rightmemory-auto-orchestrator submits it automatically
-
-After approval, or automatically in auto mode:
-  rightmemory update submit --session <id> "settled evidence and why it may matter"
-
-When automatic orchestration encounters settled, potentially reusable agent guidance without an explicit request to remember it:
-  rightmemory guidance submit --session <id> "settled guidance evidence"
-
-The guidance inbox is synchronized but excluded from ordinary retrieval until the user explicitly reviews and promotes selected entries.
-
-Later:
-  the unified updater may change Memory, Agent Corrections, both, or neither
-  the user's Pursuit map remains unchanged
-  each queued outcome keeps its exact candidate batch beside the corresponding Git change
-  requested maintain-rightmemory work consolidates stale, duplicated, or overgrown memory
-  rightmemory insight writes durable reflection artifacts when useful
-```
-
-For a short recording script, see [docs/DEMO.md](docs/DEMO.md).
+The user can later request broader maintenance through `maintain-rightmemory-system`, or use a domain skill for a focused request. Both use the parent workflow. The Pursuit map remains under human control. See [docs/DEMO.md](docs/DEMO.md) for a recording script.
 
 ## What It Gives You
 
-- Three semantic modules: durable Memory, the user's Pursuit map, and reusable Agent Corrections.
-- One global id namespace and typed graph edges such as `dep:`, `cfg:`, `ver:`, `doc:`, and `todo:` across both trees.
-- Multi-device memory continuity across laptops, desktops, agent clients, and project-specific roots.
-- Automatic orchestration plus independent explicit skills for map maintenance, Memory maintenance, guidance review, and Manager support in Codex App.
-- Two executor modes behind the same `rightmemory` CLI: standalone runtime or delegated Codex SDK/Claude Code CLI role execution.
-- Native assistant execution through shared role instructions and deterministic JSON CLI/MCP tools; your assistant supplies its own agents.
-- Source-authored retrieval output, selected by an agent or an optional embedding + reranking retrieval service.
-- One updater for Memory and Agent Corrections, with immutable candidate records for input-to-edit provenance.
+- One daily entry per executor mode, with separate Memory, guidance, and work-skills curation.
+- Useful user and people context, reusable correction cases, and work experience that can mature into skills.
+- Relevant raw evidence available before curation, with per-domain processing and explicit publication receipts.
+- Native assistant execution or the existing standalone and delegated CLI-agent executors.
+- A shared Memory/Pursuit graph with typed relationships and source-authored retrieval.
+- Multi-device continuity, controlled sharing, and Git history without silent migration of existing roots.
 
 ## Install Options And Updates
 
@@ -199,30 +159,15 @@ CLI-agent mode delegates role execution to the Codex Python SDK or Claude Code C
 .\install.ps1 --mode cli-agent ~\.rightmemory ~\.codex\skills
 ```
 
-Install creates semantic state only when bootstrapping a new root. A fresh root receives `MEMORY.md`, `PURSUITS.md`, and the tracked root `.gitignore` control-plane allowlist, then Git baselines the complete synchronized state. The schema and semantic rules live with the installed RightMemory package rather than in each Memory or skills root. A complete pre-existing root is preserved byte-for-byte; reinstall may refresh package-owned runtime files and installed skills, but it does not refresh the allowlist or examples, synthesize missing semantic files, or migrate user state. A complete pre-existing Markdown root without Git history is committed exactly as found.
+Install creates semantic state only when bootstrapping a new root. A fresh root receives `MEMORY.md`, `PURSUITS.md`, and the tracked root `.gitignore` control-plane allowlist, then Git baselines the complete synchronized state. The schema and semantic rules live with the installed RightMemory package rather than in each Memory or skills root. A valid, complete pre-existing root is preserved byte-for-byte; reinstall may refresh package-owned runtime files and installed skills, but it does not refresh the allowlist or examples, synthesize missing semantic files, or migrate user state. A valid, complete pre-existing Markdown root without Git history is committed exactly as found.
 
-If an existing root has a Git commit or any recognized semantic state but lacks a regular, non-symlink required root document, install refuses it before making any change. It also refuses legacy root copies named `PURSUIT_RULES.md` or `AGENT_CORRECTION_MEMORY_RULES.md`; review any local changes and remove those obsolete package references explicitly before reinstalling. The memory root, runtime installation, installed skills, and install stamp remain untouched so the user can perform an explicit, reviewed transition first. Legacy `MEMORY_*.md` files remain protected even when they are not currently reachable from `MEMORY.md`.
+RightMemory targets the current model rather than maintaining compatibility with every historical format. When an upgrade exposes old state that needs cleanup, use [Updating an Existing RightMemory Root](docs/UPGRADING.md) to give an agent the current destinations and meaningful changes. The agent can inspect the user's actual root and make the requested transition; the product does not need a data-conversion pipeline for each older version.
 
-Installer admission also validates any existing tracked update queue and checks
-for live async jobs from the pre-queue runtime. It changes nothing when either is
-incompatible. Finish, retry, or undo those live jobs with the currently installed
-RightMemory before rerunning the installer; version one does not invent migrated
-candidate identities during package installation.
-
-Before upgrading an installation that ran Review or Dreamer, stop its background
-manager with the currently installed `rightmemory watch stop` and let active
-cycles finish. Remove `[review]`, `[reviewer]`, `[dreamer]`, and
-`insight.watch.review_session_points` from `rightmemory.toml`; current config
-validation rejects them, and the installer leaves existing configuration unchanged.
-Pending deliveries from the retired transcript Review also block reinstall.
-Finish them with the currently installed version, or explicitly preserve and
-resolve their candidate evidence before archiving the listed delivery files.
-Reinstall leaves other retired runtime state untouched. Memory consolidation
-uses the explicitly requested `maintain-rightmemory` workflow.
+Reinstall validates current state and protects unfinished curation before replacing the runtime. It refuses incomplete or invalid roots before installation writes. A live configured worker may finish its current task at a safe boundary; any remaining native, resumable, or unfinished-publication task blocks runtime replacement. Resolve that task through its current controls before trying again. Existing memory files remain protected even when they are not currently reachable from `MEMORY.md`; installation does not treat them as disposable examples.
 
 The memory root must be a standalone, non-bare Git working tree. An existing target nested inside another working tree, a bare repository, or an unusable `.git` entry is refused before installation writes anything.
 
-Reinstall refreshes the automatic orchestration skill, the three independent maintenance skills, and Manager. It removes exact managed copies of the other ordinary orchestration variants and former loose skills-root references; customized copies are left untouched. Independent skills are not part of the mutually exclusive orchestration choice.
+Reinstall refreshes the selected daily entry and the three domain maintenance skills. Internal modes also install map maintenance and Manager. Switching modes removes an exact current installer-managed copy of the other daily entry; customized skill directories remain untouched. Historical templates, data, and reference copies are not scanned or cleaned by the installer. Use the upgrade explanation for agent-assisted cleanup when needed.
 
 ### Profiles
 
@@ -238,8 +183,8 @@ Profile aliases live in `<default-memory-root>/profiles.toml`. New profile roots
 default to a sibling profile-root area, such as
 `~/.rightmemory-profiles/my-project` for the normal default root. Each profile
 root has its own `MEMORY.md`, `PURSUITS.md`, optional fixed Agent Correction collections and `corrections.md`,
-`rightmemory.toml`, `.runtime/`, change history, watcher state, async update
-queues, sessions, and insight logs.
+`rightmemory.toml`, `.runtime/`, change history, watcher state, shared candidates, curation
+tasks, sessions, and insight logs.
 
 Creating a new profile root bootstraps all required root documents. Registering an existing root requires those documents to be complete and regular; profile creation does not synthesize missing state in an existing root.
 
@@ -268,10 +213,10 @@ RightMemory is not trying to replace notes, search, or embeddings. It focuses on
 
 Memory and Pursuit are represented as ordinary Markdown document trees in one graph:
 
-- `MEMORY.md` and `MEMORY_<id>.md` hold durable knowledge, context, preferences, decisions, constraints, and reusable guidance.
+- `MEMORY.md` and `MEMORY_<id>.md` hold ordinary knowledge, personal context, preferences, decisions, and constraints.
 - `PURSUITS.md` and reachable `PURSUIT_<id>.md` files hold the user's direction map and ordered Focus references.
 
-Agent Corrections uses two fixed, non-graph files for concrete Expression and Substance cases.
+Guidance, work experiences, and skills live under `learning/` outside the graph. Agent Corrections retains its two fixed, non-graph files for concrete Expression and Substance cases.
 
 All addressable headings and nodes share one globally unique id namespace, and typed edges may cross between Memory and Pursuit. For canonical semantics and validity, use the rules linked in [The RightMemory Semantic Model](#the-rightmemory-semantic-model); this section focuses on the Markdown representation.
 
@@ -296,33 +241,33 @@ The tree tells agents where to read in local context. Anchors and node ids tell 
 
 A Pursuit item is an addressable heading with a title, position in the tree, and optional free-form Markdown body. The body can explain meaning or stable entry context; it has no required task fields. The user decides when to create, rename, move, focus, or remove directions. When a direction is completed, abandoned, or superseded, remove it through an authorized map edit after considering independently durable consequences for Memory. Git preserves earlier map states.
 
-Common top-level domains include project or work domains, `# User Context`, and `# Cross-Session Agent Behavior`. User context stores the user's durable context profile. Agent behavior stores guidance about how coding agents should collaborate with that user.
+Common Memory domains include projects, responsibilities, and `# User Context`, with relevant circumstances, relationships, choices, and reasons. New behavioral learning is curated under `learning/guidance/`; existing Cross-Session Agent Behavior remains readable until a concrete scoped maintenance task addresses it.
 
 ### Headings
 
 `#`, `##`, and `###` are normal tree layers and may contain Memory or Pursuit content. They can have `{#slug}` anchors and heading-level edges when the whole subtree is useful as a graph target.
 
-Addressable `#`, `##`, and `###` headings may also have body paragraphs directly under the heading. Those paragraphs describe the heading itself. Use a heading body when the text explains the whole concept; use child nodes when the fact should stand on its own.
+Addressable `#`, `##`, and `###` headings may also have body paragraphs directly under the heading. Those paragraphs describe the heading itself. Use a heading body when the text explains the whole concept; in Memory, use child nodes when a fact should stand on its own.
 
 Use `{F#slug}` instead of `{#slug}` when a heading is backed by a sibling parsed detail file. F# is root-relative: Memory maps to `MEMORY_<slug>.md`, while Pursuit maps to `PURSUIT_<slug>.md`. Graph edges still target `slug`, not `F#slug`.
 
 `####` is the deepest heading level allowed in a parsed graph file. A `#### Topic {F#slug}` heading points to the root-relative detail file; it may have body paragraphs that summarize or explain that file, but no nodes or child headings in its containing file.
 
-### Nodes
+### Memory Nodes
 
-Nodes are addressable statements under a heading:
+Memory nodes are addressable statements under a heading:
 
 ```md
 - `<node-id>` <description> → [edge1, edge2, ...]
 ```
 
-Heading ids and node ids share one namespace across both trees. A node with no edges still writes `→ []`; a heading with no edges may omit the edge list. New Pursuit map items use headings; `Focus` entries are references, not graph nodes.
+Heading ids and Memory node ids share one namespace across both trees. A Memory node with no edges still writes `→ []`; a heading with no edges may omit the edge list. Pursuit map items use headings, with ordinary Markdown for their bodies. Graph-node bullets are invalid in Pursuit. Its `Focus` entries are standalone heading-id references, not graph nodes.
 
 ### Detail Files
 
 Any `#`, `##`, or `###` heading can use its id as a parsed detail-file target by writing `{F#slug}`. For example, Memory `{F#alpha-runtime}` maps to `MEMORY_alpha-runtime.md`; the same form in Pursuit maps to `PURSUIT_alpha-runtime.md`.
 
-Move child content into a detail file when a heading becomes too dense, especially past about 15 direct node lines. Count only direct node lines, not child headings or `####` pointers. After moving content out, keep the F# heading and optional summary in the parent file.
+Move Memory child content into a detail file when a heading becomes too dense, especially past about 15 direct node lines. Count only direct node lines, not child headings or `####` pointers. After moving content out, keep the F# heading and optional summary in the parent file.
 
 The Pursuit editor creates `F#` boundaries automatically when a logical branch would exceed the physical heading limit. The canvas still shows one tree. Existing boundaries are retained rather than repeatedly splitting and inlining unchanged branches.
 
@@ -438,62 +383,32 @@ RightMemory separates Agent Corrections, which are semantic cases about ordinary
 
 Reusable evidence about a settled user redirection may be curated into the fixed Agent Corrections module. `MEMORY_agent-corrections-writing.md` contains **Expression Corrections**, where changing wording, organization, formatting, tone, or presentation alone would resolve the objection. `MEMORY_agent-corrections-design.md` contains **Substance Corrections**, where reasoning, assumptions, decisions, proposed actions, omissions, workflow, or behavior must change. The physical filenames, CLI collection names, and retrieval source ids retain `writing` and `design`; the Expression/Substance test defines their meaning.
 
-Each collection is a priority-curated set of at most 10 entries and 180 non-empty lines, with at most 16 non-empty lines per entry and 200 characters per line; it is not an append-only log or FIFO. Ordinary Retrieve can select relevant entries through `AC#writing` and `AC#design`. The `rightmemory agent-corrections writing` and `rightmemory agent-corrections design` commands remain for an explicitly requested whole-collection review, not a separate ordinary-retrieval pass. Do not duplicate the same lesson in ordinary Agent Behavior or S# unless that representation adds distinct value.
+Each collection is a priority-curated set of at most 10 entries and 180 non-empty lines, with at most 16 non-empty lines per entry and 200 characters per line; it is not an append-only log or FIFO. Ordinary Retrieve can select relevant entries through `AC#writing` and `AC#design`. The `rightmemory agent-corrections writing` and `rightmemory agent-corrections design` commands remain for an explicitly requested whole-collection review, not a separate ordinary-retrieval pass. The guidance curator owns these collections and avoids duplicating the same case in another library. Generalized guidance belongs under `learning/guidance/`; graph-linked S# instruction resources remain supported.
 
-Root `corrections.md` is synchronized RightMemory Edit Feedback, not semantic RightMemory state, graph content, or Agent Corrections. Each entry preserves the relevant candidate text, proposed edit, and accepted edit under [the edit-feedback rules](rightmemory/reference/RIGHTMEMORY_EDIT_CORRECTION_RULES.md); [the example](RIGHTMEMORY_EDIT_CORRECTIONS.example.md) illustrates the format. Update and explicit session review form a tentative curation judgment before consulting relevant edit feedback as a late check. Candidate-backed updater outcomes retain their exact input under `update_records/`, while Git supplies the corresponding semantic diff.
+Root `corrections.md` is synchronized RightMemory Edit Feedback, not semantic RightMemory state, graph content, or Agent Corrections. Each entry preserves the relevant candidate text, proposed edit, and accepted edit under [the edit-feedback rules](rightmemory/reference/RIGHTMEMORY_EDIT_CORRECTION_RULES.md); [the example](RIGHTMEMORY_EDIT_CORRECTIONS.example.md) illustrates the format. Curators form a tentative judgment before consulting relevant edit feedback as a late check. Curation records processing identities and hashes, while Git supplies the corresponding semantic diff and earlier evidence. Completed raw candidates are not retained as a second active evidence archive.
 
 ## Agent Roles
 
-RightMemory separates ordinary work from state ownership. Automatic orchestration, three independent maintenance skills, and Manager are installed by default; read-only retrieval and approval-gated orchestration remain optional alternatives for ordinary work:
+Choose the daily entry for the executor in use: `rightmemory-assistant` delegates to native agents; `rightmemory-auto-orchestrator` uses the configured runtime; internal MCP supplies the corresponding tool instructions. These are ways to perform the same ordinary work.
 
-```text
-memory-retriever
-  +--> rightmemory retrieve         read-only retrieval across all three modules
+| Domain | Update | Requested maintenance |
+| --- | --- | --- |
+| Ordinary Memory | Reconcile shared candidates into useful context | `maintain-rightmemory` |
+| Behavioral guidance and correction cases | Reconcile shared candidates into applicable guidance or cases | `maintain-agent-guidance` |
+| Work experiences and skills | Preserve useful experience and improve reusable methods | `maintain-work-skills` |
+| Pursuit map | Ordinary learning leaves it unchanged | Human editor or `maintain-pursuit-map` |
 
-rightmemory-orchestrator
-  +--> rightmemory retrieve         conditional retrieval
-  +--> user approval                qualifying evidence proposed at a natural boundary
-  +--> rightmemory update submit    approved evidence
+One `rightmemory submit` call records evidence for all three curators. Submission does not set final wording, classification, or a destination file. Session ids provide provenance; they are not task identities.
 
-rightmemory-auto-orchestrator
-  +--> rightmemory retrieve         conditional retrieval
-  +--> rightmemory update submit    qualifying evidence at a natural boundary
+Configured submission wakes one curation worker, which runs a parent through its configured executor. Assistant execution uses model-free `curate begin` and delegates the prepared task to a parent through the current host's subagent tools. In all three modes, domain agents can edit their assigned files in parallel in one shared isolated worktree. They report their judgments without staging, committing, or publishing. The parent waits for them, reviews what to retain, omit, or relocate across domains, makes any needed corrections itself, then commits and calls `curate complete`. The program validates and publishes the combined result once.
 
-maintain-rightmemory
-  +--> MEMORY*.md                   direct coherent maintenance
-  +--> correction surfaces          direct rule-governed curation
+Update processes one bounded batch across all three domains; remaining candidates stay pending for later batches. Domain contributions may contain no semantic edit. Parent completion records all three processing receipts and removes the processed raw source together, leaving whatever useful material was retained. There is no separately published single-domain Update.
 
-maintain-pursuit-map / human map editor
-  +--> PURSUIT*.md                  user-requested direction map edits
-  +--> Memory edge repair           mechanical reference cleanup on deletion
+`maintain-rightmemory-system` coordinates maintenance across all three domains. The three domain maintenance skills use the same parent flow with only the requested domain writable. All use `--mode maintain --scope`. Maintenance reassesses related material as a collection within the requested scope, deciding what should remain and whose future work it helps. Deletion is the primary way to reduce accumulated material. Compaction removes redundancy from retained content while preserving the concrete context needed to understand and use it. Maintenance does not consume pending candidates. The program validates allowed changes and controls publication; agents use each domain's shared core to judge the content.
 
-rightmemory-manager / Codex App
-  +--> per-Pursuit coordination     long-lived coordination of separate worker tasks
-  +--> maintenance workflows        explicitly requested RightMemory changes
+Retrieve considers relevant graph context, guidance, correction cases, experiences, skills, and pending evidence. Current user instructions and current evidence take precedence over stale or overbroad stored interpretations. Applicable guidance should affect the work itself.
 
-unified updater
-  +--> MEMORY*.md                   durable context
-  +--> Agent Correction files       reusable redirection cases
-  +--> update_records/*.json        exact candidate batch provenance
-```
-
-- `memory-retriever` retrieves relevant context and never submits updates.
-- `rightmemory-orchestrator` is approval-gated. Once qualifying evidence is clear and the conversation reaches a natural boundary, it names the apparent module and reason, then submits only after approval. Stale, wrong, misleading, or overbroad retrieved Memory and Agent Corrections are submitted immediately. Pursuit remains read-only even when stale.
-- `rightmemory-auto-orchestrator` applies the same admission bar but submits qualifying evidence automatically at a natural boundary. Completion is not required, and the beginning or end of work alone does not trigger either mode.
-- `maintain-rightmemory` handles explicitly requested maintenance of Memory, linked content, and correction surfaces. It reads Pursuit for context and preserves its references without editing the map.
-- `maintain-pursuit-map` handles explicit map requests. A requested change is authorized directly; it asks for clarification only when the target or materially different interpretations cannot be resolved safely from canonical state. Neither maintenance skill adds a routine confirmation ceremony, calls the other, submits map work to Update, or starts a model role.
-- `review-agent-guidance-inbox` separately proposes and applies user-approved admission of pending guidance. It does not edit Pursuit.
-- `rightmemory-manager` is Manager in Codex App. It acts as the long-lived coordination point for one Pursuit direction, helping decide next steps, creating or coordinating separate worker tasks, and synthesizing results without performing substantive project work. It treats copied Pursuit context as background and creates worker tasks when requested or confirmed. It calls maintenance workflows only when the user explicitly asks to change RightMemory.
-- Use one of `memory-retriever`, `rightmemory-orchestrator`, and `rightmemory-auto-orchestrator` for ordinary access in a conversation. This choice does not exclude independent maintenance skills or Manager, and RightMemory does not persist the choice.
-- Once selected, `memory-retriever` calls Retrieve for the stated memory need. The two orchestrators retrieve conditionally when stored context could materially affect how the agent understands or approaches the work and skip clearly self-contained requests. Every ordinary Retrieve call may select relevant Agent Corrections through `AC#writing` and `AC#design`.
-- `memory-retriever` discloses active or deferred preferences, workflow or behavior guidance, reusable instructions, and Agent Corrections in a fixed `[RightMemory] Retrieved guidance` block; ordinary facts, knowledge, and descriptive context are not disclosed this way.
-- Evidence clears the Update submission bar when omitting it would likely cause poorer future decisions or substantial rediscovery, or allow a settled reusable failure pattern to recur. Transient progress, routine results, incompleteness by itself, and detail already preserved in project artifacts do not qualify. Ordinary work does not trigger a map-change submission or suggestion.
-- Candidate submission is evidence, not final stored wording, classification, placement, or an instruction to edit a particular module. Session ids provide provenance and batching boundaries, not task identity.
-- The unified updater reconciles related candidates and may change Memory, Agent Corrections, both, or neither in one isolated transaction. If evidence also requests a map change, Update judges the durable portion and reports the Pursuit portion as skipped. Tool permissions and isolated-result validation reject Update writes to Pursuit files.
-- Insight, Historian, and Pruner are Memory-oriented runtime roles. They preserve ids and edges referenced from Pursuit. Sync repair transports the wider synchronized surface without taking over semantic updater judgment.
-- Standalone mode uses RightMemory's bounded tools, while CLI-agent mode delegates roles to the Codex SDK or Claude Code CLI with role-specific permission defaults. Codex read roles run read-only. Codex write roles run with full filesystem access and no approval prompts so they can complete Git operations in their isolated task worktrees.
-
-Ordinary host-agent access goes through the command-backed skills or MCP tools. Direct semantic edits belong to an explicitly requested maintenance workflow within its scope. Pursuit rules remain canonical in [PURSUIT_RULES.md](rightmemory/reference/PURSUIT_RULES.md).
+`rightmemory-manager` coordinates separate worker tasks for a Pursuit direction and uses the appropriate maintenance workflow when the user asks for changes. Insight, Historian, Pruner, and sync repair retain their bounded responsibilities. Optional read-only and approval-gated source skills remain available for clients that explicitly choose them; they are not installed as additional daily entries.
 
 ## Prompt Sources
 
@@ -501,41 +416,52 @@ RightMemory keeps role behavior in one canonical prompt set under `rightmemory/p
 
 ```text
 rightmemory/prompts/retrieve.md
+rightmemory/prompts/curation-parent.md
 rightmemory/prompts/update.md
+rightmemory/prompts/guidance-curator.md
+rightmemory/prompts/skills-curator.md
+rightmemory/prompts/curation-maintenance.md
 rightmemory/prompts/insight.md
 rightmemory/prompts/historian.md
 rightmemory/prompts/pruner.md
 rightmemory/prompts/sync-reconciler.md
 ```
 
-Both install modes use these files through the `rightmemory` runtime. Standalone mode loads them into the local Pydantic AI agent and tool loop. CLI-agent mode wraps the same role instructions into prompts sent through the Codex SDK or Claude Code CLI. Other command-capable agents can call the same CLI or daemon surface without changing the schema. The automatic orchestrator skill owns the host agent's retrieval decision, evidence threshold, and natural-boundary timing; the canonical prompts own the Retrieve and Update roles invoked behind its commands. Optional source skills define their narrower workflows when installed manually.
+The internal executor modes use these files through the `rightmemory` runtime; native assistant tasks receive the same domain cores and role instructions. Standalone mode loads them into the local Pydantic AI agent and tool loop. CLI-agent mode wraps the same role instructions into prompts sent through the Codex SDK or Claude Code CLI. Other command-capable agents can call the same CLI or daemon surface without changing the schema. The automatic orchestrator skill owns the host agent's retrieval decision, evidence threshold, and natural-boundary timing; the canonical prompts and shared domain cores own the bounded retrieval and curation roles behind its commands. Optional source skills define their narrower workflows when installed manually.
 
-Package-owned references complement the prompts: the schema defines representation; Memory, Pursuit, Agent Corrections, RightMemory Edit Feedback, and Shared View rules define focused semantics; and the [Retrieve runtime contract](rightmemory/reference/RETRIEVE_CONTRACT.md) owns Retrieve's input snapshot and terminal-selection mechanics. Requested direct maintenance uses `maintain-rightmemory` and these package-owned references.
+`curation-parent.md` supplies the same parent core for Update and Maintain. It adds
+combined judgment without replacing the three domain cores. `curation-maintenance.md`
+supplies shared deletion, compaction, and size guidance
+when a task's mode is `maintain`. Maintenance skills load it through the prepared
+task's instructions; ordinary updates do not receive it.
+
+Package-owned references complement the prompts: the schema defines representation; Memory, Agent Guidance, Work Skills, Pursuit, Agent Corrections, RightMemory Edit Feedback, and Shared View rules define focused semantics; and the [Retrieve runtime contract](rightmemory/reference/RETRIEVE_CONTRACT.md) owns Retrieve's input snapshot and terminal-selection mechanics. Each requested domain maintenance skill uses its corresponding package-owned core.
 
 ## Install Modes
 
-RightMemory has two install modes. The default is `standalone`.
+RightMemory has three install modes. The default is `standalone`.
 
 | Mode | Use When | What Gets Installed |
 | --- | --- | --- |
-| `standalone` | You want RightMemory to run its own local Pydantic AI role agents and tools. | The CLI, package definitions, automatic orchestration, the three independent maintenance skills, and Manager. |
-| `cli-agent` | You want RightMemory to delegate each runtime role turn to the Codex SDK or Claude Code CLI. | The same CLI, definitions, and skills, with delegated role execution. |
+| `standalone` | You want RightMemory to run its own local Pydantic AI role agents and tools. | The CLI, automatic daily entry, system and three domain maintenance skills, map maintenance, and Manager. |
+| `cli-agent` | You want RightMemory to delegate each runtime role turn to the Codex SDK or Claude Code CLI. | The same CLI and skills, with delegated role execution. |
+| `assistant` | You want the current assistant to supply native agents and file tools. | The CLI, native daily entry, system and three domain maintenance skills, map maintenance, and Manager. Explicit root and skill paths are required. |
 
 The installer arguments are:
 
 ```bash
-./install.sh [--mode cli-agent|standalone] [<memory-root> <skills-target>]
+./install.sh [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]
 ```
 
 ```powershell
-.\install.ps1 [--mode cli-agent|standalone] [<memory-root> <skills-target>]
+.\install.ps1 [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]
 ```
 
-- `<memory-root>` is where Memory, Pursuit, optional Agent Correction collections, optional RightMemory Edit Feedback, sharing state, and `insight_logs/` live.
+- `<memory-root>` is where Memory, Pursuit, optional Agent Correction collections, optional RightMemory Edit Feedback, learning sources, sharing state, and `insight_logs/` live.
 - `<skills-target>` is where your agent loads skills from, such as `~/.claude/skills` or `~/.codex/skills`.
-- With no path arguments, the installer uses `~/.rightmemory` and installs `rightmemory-auto-orchestrator`, `maintain-rightmemory`, `review-agent-guidance-inbox`, `maintain-pursuit-map`, and `rightmemory-manager` into `~/.codex/skills` and `~/.claude/skills`.
+- With no path arguments, the installer uses `~/.rightmemory` and installs `rightmemory-auto-orchestrator`, `maintain-rightmemory-system`, `maintain-rightmemory`, `maintain-agent-guidance`, `maintain-work-skills`, `maintain-pursuit-map`, and `rightmemory-manager` into `~/.codex/skills` and `~/.claude/skills`.
 
-Both modes require `git` and `uv`. On macOS, Linux, and WSL, the runtime is
+All modes require `git` and `uv`. On macOS, Linux, and WSL, the runtime is
 installed under `${XDG_DATA_HOME:-$HOME/.local/share}/rightmemory/venv`, and the
 `rightmemory` command is written to `~/.local/bin/rightmemory`. On native
 Windows, the runtime is installed under `$env:LOCALAPPDATA\RightMemory\venv`,
@@ -552,10 +478,11 @@ one implementation. On its supported platforms, the Codex SDK supplies its
 matching native Codex runtime. Claude CLI discovery continues to support native executables and,
 on Windows, standard npm `.cmd` shims with matching `.ps1` shims.
 
-On reinstall, the shared installer asks a live asynchronous Update worker to
-stop at a batch boundary before replacing runtime files. If the worker cannot
-stop safely, installation refuses before runtime replacement. After a successful
-install, pending work is resumed with the newly installed runtime.
+On reinstall, the shared installer asks a live configured curation worker to stop
+at a task boundary before replacing runtime files. If the worker cannot stop
+safely, or a task remains unfinished, installation refuses runtime replacement.
+After a successful internal-mode install, pending work is resumed with the newly
+installed Python. Assistant mode leaves execution to native agents.
 
 RightMemory can keep the same memory root available across laptops, desktops,
 and agent clients. The current managed sync implementation uses a private Git
@@ -565,22 +492,32 @@ semantic work and push successful memory changes after they land.
 
 ## Everyday Use
 
-1. Let the installed `rightmemory-auto-orchestrator` retrieve context and submit qualifying Memory evidence according to its instructions. Use an optional ordinary orchestration variant when you want read-only or approval-gated access.
-2. Use `maintain-rightmemory` for requested Memory consolidation and correction-surface maintenance. Run `rightmemory watch start` for pruning, Insight cycles, and optional sync.
+1. Let the installed daily entry retrieve context and submit useful evidence according to its instructions. Use an optional ordinary orchestration variant when you want read-only or approval-gated access.
+2. Let the configured worker or native agents process ready evidence through the parent. For broader maintenance, use `maintain-rightmemory-system`; for one domain, use its maintenance skill. The internal runtime's `watch start` still serves pruning, Insight, and optional sync.
 3. Open `rightmemory pursuit` or explicitly request `maintain-pursuit-map` to change your direction map. Use a node's **Copy context** action to bring its background into Codex App, where you can set up a long-lived Manager conversation for that direction to coordinate worker tasks. Ordinary updates leave the map unchanged.
-4. Use `rightmemory status` when you need to inspect watcher, queue, and sync state.
+4. Use `rightmemory status` for watcher, curation, and sync state, or `rightmemory curate status` for curation tasks and pending evidence.
 
-`maintain-rightmemory` lets your host agent consolidate durable Memory directly within the requested scope. Insight commits timestamped reflections under `insight_logs/` when broader patterns, risks, or next-step ideas are worth preserving.
+The system and domain maintenance skills let your host agent coordinate the requested cleanup using the shared parent core and each domain's learning core. Insight commits timestamped reflections under `insight_logs/` when broader patterns, risks, or next-step ideas are worth preserving.
 
 ## Command Runtime
 
-Both install modes expose the same command surface. The command-backed automatic skill calls roles such as `rightmemory retrieve` and `rightmemory update`; the install mode determines who executes the role prompt after the command starts. Optional source skills can call the same surface when installed manually.
+Every executor uses the same submission and curation lifecycle. `curate begin` prepares a task without a model client, while `curate run` executes it with the configured role backend. Native assistant execution uses begin/delegate/complete. With a configured executor, the parent commits its edits and returns its report. The runner closes the session before it publishes the commit and removes the worktree. Optional source skills can call the same surface when installed manually.
 
 ```bash
 rightmemory retrieve --session <agent-session-id> "find memory about the standalone mode"
-rightmemory update submit --session <agent-session-id> "remember that MCP should stay optional"
-rightmemory update pull --session <agent-session-id>
-rightmemory update undo --session <agent-session-id> <pending-candidate-id>
+rightmemory submit --root <memory-root> --session <agent-session-id> --request-id <id> --file <evidence.txt>
+rightmemory curate --root <memory-root> status
+rightmemory curate --root <memory-root> count --domain guidance
+rightmemory curate --root <memory-root> run --mode update
+rightmemory curate --root <memory-root> begin --mode maintain --scope "review all three domains"
+rightmemory curate --root <memory-root> begin --domain skills --mode maintain --scope "improve the report workflow"
+rightmemory curate --root <memory-root> worker-begin --task <task-id> --domain skills
+rightmemory curate --root <memory-root> worker-complete --task <task-id> --domain skills --attempt <attempt-id>
+rightmemory curate --root <memory-root> count --domain skills --task <task-id>
+rightmemory curate --root <memory-root> complete --task <task-id>
+rightmemory curate --root <memory-root> begin --domain skills --retry <task-id>
+rightmemory curate --root <memory-root> withdraw --candidate <candidate-id>
+rightmemory curate --root <memory-root> worker status
 rightmemory insight --session <agent-session-id> "optional focus hint"
 rightmemory insight watch
 rightmemory prune
@@ -602,20 +539,19 @@ rightmemory watch start
 rightmemory watch status
 rightmemory watch stop
 rightmemory retrieve chat
-rightmemory update chat
 rightmemory insight chat
 ```
 
-`update undo` uses a numeric ID only for this device's local queue. For a
-synchronized candidate, use the eight-character UID prefix shown by
-`update pull`; this keeps cross-device ID collisions unambiguous. An all-digit
-reference of eight or more characters is therefore interpreted as a UID prefix.
+Submission uses the executor selected by installation: assistant mode is native;
+internal modes are configured. `--executor native|configured` makes this explicit.
+Reuse `--request-id` and identical evidence for an interrupted submission. A withdrawal
+prevents further processing of a pending candidate; it does not undo conclusions
+already published by a curator.
 
 For machine callers:
 
 ```bash
 rightmemory retrieve daemon --stdio-json
-rightmemory update daemon --stdio-json
 rightmemory insight daemon --stdio-json
 ```
 
@@ -623,7 +559,6 @@ The daemon reads JSON lines from stdin and writes JSON lines to stdout:
 
 ```json
 {"message":"find memory about the standalone mode"}
-{"message":"remember that MCP should stay optional"}
 ```
 
 The runtime is intentionally small:
@@ -633,97 +568,128 @@ The runtime is intentionally small:
 - Agent-based retrieve uses complete typed reads for local F# details and S# skills, line-numbered reads for local M# evidence, typed progressive reads for validated MF# graphs and their F#/M#/S# resources, and fixed `AC#writing` / `AC#design` sources for complete Agent Correction entries. CLI-agent emits the same selector as strict JSON. The shared runtime uses the canonical index and Retrieve contract to resolve ids, permitted ranges, hierarchy, source positions, and source-authored Markdown.
 - Embedding retrieve uses the same CLI and MCP entrypoints, with a configurable model service and an incrementally refreshed local source index. It ranks each complete query independently and returns a bounded list of original source entries for the calling agent to judge.
 - `~/.rightmemory` is the default memory root, and all tool paths must stay inside the configured memory root. Set `RIGHTMEMORY_ROOT` to use a different no-profile root, or use `--profile <name>` / `.rightmemory-profile` for project-specific roots.
-- Retrieve, unified Update, history, insight, pruner, and sync repair have separate runtime boundaries selected by command line, queue, or watcher.
+- Retrieve, Memory Update, guidance and skills curation, history, insight, pruner, and sync repair have separate runtime boundaries selected by command line, curation task, or watcher.
 - Role-specific executor settings are read from `<memory-root>/rightmemory.toml`.
 - Standalone calls with `--session` persist exact Pydantic AI message history under `<memory-root>/.runtime/sessions/<role>/`. In CLI-agent mode, only retrieve persists a provider mapping across commands. A new logical Retrieve session forks a reusable stable-prefix base, while explicit `chat` may reuse one process-local provider thread and other independent role turns start fresh threads.
 - Every new CLI-agent provider conversation receives an ownership record under `<memory-root>/.runtime/agent_cli_threads/`, including Retrieve prefix bases and their forks, one-shot turns, and failed isolated work. Cleanup uses those ownership records independently of an active session mapping.
 - Optional debug tracing appends live JSONL events under `<memory-root>/.runtime/debug/<role>/<session>.jsonl` without changing the canonical session history.
-- Use `rightmemory status` for a read-only operational dashboard across the configured memory root. Its `Sync` section reports whether sync is configured, the upstream tracking reference, ahead/behind counts relative to the last-fetched upstream, and the latest recorded sync outcome. Sync watcher process state remains under `Managed Watches`. The dashboard also summarizes Git state, Insight trigger progress, async update queues, bounded last-message previews, and file paths for full logs or state. Status never fetches, pulls, pushes, starts watchers, invokes a model, or writes runtime state. Use `rightmemory watch status` when you need the lower-level managed-watch process view.
-- Use `rightmemory validate` for a read-only check of the configured root, or `rightmemory validate --root <path>` for an explicit root such as a maintenance worktree. It requires the canonical root documents, validates the complete Memory/Pursuit graph, any present Agent Correction collections, and `corrections.md`, and exits nonzero on failure.
-- A fresh-root install creates and baselines a tracked root `.gitignore` allowlist so Git status surfaces Memory, Pursuit, any admitted Agent Correction collections, optional root `corrections.md`, sharing metadata and provider view sources, `insight_logs/*.md`, immutable `update_records/*.json`, and the narrowly defined `update_queue/` JSON paths; generated shared-view output stays outside the committed surface. Reinstall preserves an existing allowlist exactly. Package reference changes arrive with the installed software rather than through Memory sync.
-- Use `rightmemory reference <name>` to print a canonical package-owned reference without resolving or reading a Memory root. Supported names are `schema`, `memory`, `pursuit`, `agent-correction`, `edit-correction`, `shared-view`, and `retrieve-contract`.
-- Async `update submit` calls for the same `--session` accumulate as pending candidates and reset that session's configured quiet period. A global worker batches whole session queues, but the updater groups candidates by the work they describe rather than treating a session as one task. Natural-boundary submissions about related evidence are reconciled together; `pull` and `undo` remain per-session. Retrieve can see pending evidence as `Recent submitted RightMemory` before consolidation.
-- Automatic unified-update, insight, and pruner turns use isolated Git worktrees when they operate on the main state root. Runtime validates complete role-owned results before landing them.
+- Use `rightmemory status` for a read-only operational dashboard across the configured memory root. Its `Sync` section reports whether sync is configured, the upstream tracking reference, ahead/behind counts relative to the last-fetched upstream, and the latest recorded sync outcome. Sync watcher process state remains under `Managed Watches`. The dashboard also summarizes Git state, Insight trigger progress, curation tasks, pending evidence, bounded last-message previews, and file paths for full logs or state. Status never fetches, pulls, pushes, starts watchers, invokes a model, or writes runtime state. Use `rightmemory watch status` when you need the lower-level managed-watch process view.
+- Use `rightmemory validate` for a read-only check of the configured root, or `rightmemory validate --root <path>` for an explicit root such as a maintenance worktree. It requires the canonical root documents, validates the complete Memory/Pursuit graph, any present Agent Correction collections, `corrections.md`, and canonical learning state, and exits nonzero on failure.
+- A fresh-root install creates and baselines a tracked root `.gitignore` allowlist so Git status surfaces Memory, Pursuit, any admitted Agent Correction collections, optional root `corrections.md`, sharing metadata and provider view sources, `insight_logs/*.md`, and canonical `learning/` files; generated shared-view output stays outside the committed surface. Reinstall preserves an existing allowlist exactly. Package reference changes arrive with the installed software rather than through Memory sync.
+- Use `rightmemory reference <name>` to print a canonical package-owned reference without resolving or reading a Memory root. Supported names are `schema`, `memory`, `guidance`, `work-skills`, `pursuit`, `agent-correction`, `edit-correction`, `shared-view`, and `retrieve-contract`.
+- Shared submission persists a candidate once, and each domain records its own processing. Pending candidates are ordinary `L#` retrieval sources. Fully processed evidence is removed by program finalization.
+- Domain curation, Insight, and Pruner use isolated Git worktrees. Runtime validates complete role-owned results before landing them.
 - Standalone daemon context is preserved with Pydantic AI message history.
-- The local [MCP stdio adapter](docs/MCP.md) exposes the same runtime, async Update store, and guidance capture implementation as the CLI.
+- The local [MCP stdio adapter](docs/MCP.md) exposes retrieval and submission through the same runtime and shared candidate store as the CLI. Native assistant MCP also exposes model-free curation controls for worker coordination; manual configured execution uses `rightmemory curate run`.
 
-### Async Update Config
+### Curation Execution and Recovery
 
-Submitted updates keep a per-session one-hour quiet period, then the global
-worker groups eligible session queues by candidate count:
+Maintenance brings each domain within an independent retained-text ceiling.
+Updates have no token cap and receive no budget instructions or counting task;
+they remain focused on learning from the incoming evidence. Defaults can be overridden
+with positive integers in `rightmemory.toml`:
 
 ```toml
-[update.async]
+[curation.token_limits]
+memory = 16000
+guidance = 4000
+skills = 24000
+```
+
+Unused capacity does not transfer between domains. These are maintenance ceilings,
+not targets to fill or reasons to retain weak material below the ceiling. Maintenance
+judges what is worth retaining and uses deletion as the main way to reduce accumulated
+material. Compaction preserves enough concrete context for future use; repeatedly
+compressing everything into abstract statements can make it harder to understand and
+apply. If the requested scope does not allow enough cleanup, the task reports the
+remaining excess.
+
+`curate count --domain <domain>` reports the total, limit, remaining capacity,
+per-file counts, and binary assets. Add `--task <task-id>` to measure that task's
+edited worktree against the active root's settings. Native assistant MCP exposes
+the same operation as `rightmemory_count_curation_tokens`; standalone maintenance agents
+receive `count_curation_tokens`. CLI-agent maintenance instructions supply a count command
+with `--config-root <active-root>` when content and configuration live separately.
+Counting is read-only and makes no model call.
+
+The count covers all text in the domain's writable files, including untracked edits
+and unreferenced backing files: ordinary Memory documents; guidance and its two
+correction collections; or experiences, skill documents, and text resources inside
+skill packages. Pending evidence, Pursuits, history, and root runtime state are
+outside these totals. Recognized binary assets are reported by path and byte size
+instead of charged as text. Owned links, unreadable files, and unsupported non-UTF-8
+files fail counting rather than silently disappearing from the total.
+
+The fixed counting unit is `o200k_base` from `tiktoken==0.13.0`, with its encoding
+data bundled for offline use. Files are encoded separately as UTF-8 text after
+normalizing line endings; markup and special-token-looking strings count as ordinary
+text. This is a stable storage measure, not a claim about any model's exact prompt
+usage or the quality of retained content.
+
+Maintenance completion checks each requested domain's own limit before publishing,
+including no-change judgments and recovered prepared results. An over-limit
+maintenance result leaves active state unchanged. Existing oversized roots remain
+readable and can accept ordinary updates; new learning may grow a domain beyond its
+maintenance ceiling again. Use requested domain maintenance to bring it back within
+the ceiling. Agent Correction collections retain their existing entry limits too.
+
+Update selects shared pending evidence for all three domains. Its batch settings
+live in `rightmemory.toml`:
+
+```toml
+[curation.batch]
 trigger_candidates = 15
 target_batch_candidates = 30
 max_wait_seconds = 86400
 ```
 
-`trigger_candidates` starts a batch when ordinary pending work reaches that
-aggregate count. Once triggered, `target_batch_candidates` is the preferred
-fill size, not a hard cap: the worker keeps session queues whole, so a batch may
-overshoot it. The worker does not wait for the target after the trigger fires;
-it takes the available whole session queues until it reaches the target or runs
-out of pending work. When pending work remains below the trigger,
-`max_wait_seconds` is measured from the oldest eligible queue's quiet-period
-deadline.
+Update becomes ready as soon as it has 15 pending candidates, including submissions
+from sessions that are still active. Below that threshold, each session has a one-hour
+quiet period from its latest pending submission. The oldest quiet session starts a
+batch after a further 24 hours, so small queues can make progress. A new submission
+resets its own session's quiet period; other sessions keep their deadlines.
 
-`rightmemory status` includes aggregate async update worker and queue state
-without requiring a session id. For one session's detailed pending, running,
-result, or error state, continue to use `rightmemory update pull --session <id>`.
-Local worker startup and configuration errors are retained in the aggregate
-status instead of being hidden behind a synchronized lease release.
-The queue view is labeled current when the checkout matches the last-fetched
-upstream. When Git is behind or diverged, the dashboard warns that local queue
-counts may be incomplete; when Git is ahead, it identifies local queue state
-that is not yet present upstream.
+When a trigger is reached, the program records the eligible evidence for the parent.
+Each run processes part of that evidence, up to 30 candidates or 24,000 evidence
+characters. The first candidate is included even when it exceeds the character limit.
+Remaining recorded evidence stays ready for the next run, including across restarts
+and devices. Submissions arriving later wait for their own count or time trigger.
 
-When Git sync is enabled, published candidates and their coordination state use
-the tracked `update_queue/` paths. Before a local outbox candidate is published,
-RightMemory synchronizes local state commits; if that fails, the self-contained
-candidate remains in the outbox. Its queue commit then follows that state
-naturally in Git history without storing a state commit id in ordinary candidate
-evidence. A claimant performs another full sync before acquiring the lease.
+Configured submission wakes a single background worker. It runs ready parent tasks
+and waits for the next deadline without invoking a model. New submissions interrupt
+that wait, and installation can stop the waiting worker. The native path exposes the
+same readiness on tool calls for the main assistant to delegate; it does not run an
+unattended timer. `begin` and `run` respect batching, while maintenance and recovery of
+an existing task do not wait for new candidates.
 
-Every processed candidate batch is retained at
-`update_records/<operation-id>.json`. The immutable record contains the exact
-candidates and lands in the same commit as any semantic changes. A batch
-that produces no semantic edit lands a record-only commit. The commit's
-`RightMemory-Operation` trailer and the record filename provide the complete
-input-to-diff link without copying the diff, touched paths, or an inferred
-per-candidate mapping into the record. Local and synchronized processing use the
-same canonical batch identity. Queue files remain transport state and are
-removed after fenced settlement; the operation record is the durable input
-provenance in both modes. Because records preserve exact candidate messages in
-Git, the memory repository and its sync remote must be treated as private.
+`rightmemory curate status` reports pending evidence, waiting deadlines, and active tasks. A task retains
+its candidate identities across retries. After an interrupted completion or lost reply,
+inspect the same task and retry `complete` for a native parent or `run` for a configured parent. A prepared result can publish without
+repeating semantic work. `effects_pending` likewise calls for completion recovery,
+not another model turn.
 
-Before upgrading, drain
-live updates on every device with its currently installed runtime. Then update
-and reinstall RightMemory everywhere before submitting another candidate; older
-runtimes reject the new paths rather than silently admitting state they cannot
-validate. Reinstall refuses a live legacy job without `candidate_uid` or any
-pending retired transcript-review delivery, or any malformed queue, before
-changing the installation.
+Prefer resuming the original task. When edits must be abandoned or reconciled anew,
+confirm the previous worker has stopped, then use
+`curate begin --domain <domain> --retry <task-id>`. This can explicitly take over a
+claim from another checkout. Replacement fences the old publication and does not
+carry over unpublished edits. One parent claim owns curation at a time, including
+single-domain maintenance; claims do not expire on a timer.
+The configured worker makes at most two automatic attempts at the same work, waiting
+one hour after the first failure. The retry time survives restarts and appears in
+worker status. A failure before a task is
+created belongs to that pending evidence, so a later submission does not inherit an
+exhausted retry budget. After resolving a failure, `curate worker wake` permits another
+attempt; a deliberate task retry gets a new attempt budget.
 
-Unsupported or unreadable historical async state also blocks reinstall, even
-when drained. After confirming it contains no live work, archive the listed
-runtime file and rerun the installer.
-
-Processing synchronized candidates requires an online Git claim. Version one
-uses a fixed six-hour lease with no heartbeat; this is long enough for typical
-work, while an unusually long CLI-agent command may outlive it. Finalization
-refetches and verifies the fencing token, so expiry can duplicate computation but
-cannot commit a stale result. With reasonably synchronized device clocks, a
-crashed owner delays takeover by about six hours; clock skew can change that
-availability delay without weakening fencing correctness.
-
-A candidate may still process offline while it is provably local-only. Once its
-first publication attempt begins, it stays online-only until Git proves the
-synchronized outcome.
+Batch records, claims, processing receipts, and withdrawals are program-owned. Receipts retain
+candidate identities and hashes, not another copy of the evidence body. Completing the
+parent records all three domains and removes raw evidence from current state, including for no-change judgments.
+Curators retain useful concrete cases or experiences before completing their work.
+Git history is not rewritten by that removal.
 
 ### CLI-Agent Config
 
-CLI-agent mode uses a global provider plus role model settings. Most installs need a retrieve model and a default writer model; insight, pruner, historian, and sync repair reuse the writer config unless you override them.
+CLI-agent mode uses a global provider plus role model settings. Most installs need a retrieve model and a default writer model; curation-parent, guidance-curator, skills-curator, insight, pruner, historian, and sync repair reuse the writer config unless you override them.
 
 A minimal Codex setup:
 
@@ -756,7 +722,7 @@ provider = "claude"
 model = "sonnet"
 ```
 
-Use `rightmemory doctor agent-cli` after configuring CLI-agent mode. It checks that role config resolves to CLI-agent execution, the Codex SDK runtime or configured Claude command is available, and read/write role probes can complete.
+Use `rightmemory doctor agent-cli` after configuring CLI-agent mode. It checks that role config resolves to CLI-agent execution, the Codex SDK runtime or configured Claude command is available, and read/write role probes can complete. Codex write roles use full filesystem access; the doctor reports that policy rather than expecting an outside-root write to be blocked. Conversation cleanup uses each confirmed App Server result even if the owned server later needs to be stopped.
 
 CLI-agent Retrieve keeps one reusable internal prefix-base provider conversation for each exact combination of canonical role instructions, stable Memory/Pursuit/Agent Correction snapshot, and effective provider configuration. RightMemory initializes the base once with an empty-selection turn, then Codex or Claude forks it for each new `rightmemory retrieve --session <id>` session. The bootstrap result is internal and does not enter that session's delivery coverage.
 
@@ -811,13 +777,13 @@ api_key = "<token>"
 
 Normalized `deepseek-*` model ids keep that configurable OpenAI-compatible transport while using Pydantic AI's DeepSeek profile, so thinking-mode tool loops avoid forced tool selection and preserve `reasoning_content` between requests.
 
-Standalone configs use role-local model tables such as `[retrieve.model]`, `[update.model]`, `[historian.model]`, `[insight.model]`, and `[pruner.model]` for the roles you run. In the common setup, configure `[retrieve.model]` for search and `[update.model]` as the default writer model. Other non-retrieve roles reuse the writer model unless you give them their own table.
+Standalone configs use role-local model tables such as `[retrieve.model]`, `[update.model]`, `[curation-parent.model]`, `[guidance-curator.model]`, `[skills-curator.model]`, `[historian.model]`, `[insight.model]`, and `[pruner.model]` for the roles you run. In the common setup, configure `[retrieve.model]` for search and `[update.model]` as the default writer model. Other non-retrieve roles reuse the writer model unless you give them their own table.
 
 Configure `[sync-reconciler.model]` or `[sync-reconciler.agent_cli]` only if sync repair should use a different model from the default writer.
 
 ### Embedding Retrieval
 
-Embedding retrieval is an optional alternative to the agent-based retriever in either installation mode. One complete query goes to the selected embedding model, **Nemotron 3 Embed 1B** (the default) or **Jina Embeddings v5 Text Nano Retrieval**, which selects forty source entries; **Jina reranker v3.5** ranks those candidates and RightMemory returns up to ten. There is no relevance-score cutoff or additional LLM selection call. Related entries can be returned even when Memory does not contain the requested answer; the calling agent decides which entries apply.
+Embedding retrieval is an optional alternative to the agent-based retriever in either installation mode. One complete query goes to the selected embedding model, **Nemotron 3 Embed 1B** (the default) or **Jina Embeddings v5 Text Nano Retrieval**, which selects forty source entries; **Jina reranker v3.5** ranks those candidates and selects up to ten. There is no relevance-score cutoff. An optional Codex filter reads those results against the query and returns useful context in natural language. Without the filter, the original selected entries are returned for the calling agent to judge.
 
 Add these retrieval settings, keeping the existing `[retrieve.agent_cli]` or `[retrieve.model]` table as the fallback:
 
@@ -831,15 +797,25 @@ url = "http://127.0.0.1:8766"
 candidate_count = 40
 result_count = 10
 timeout_seconds = 60
+
+[retrieve.filter]
+model = "gpt-6-luna"
+reasoning_effort = "low"
 ```
 
 The same `rightmemory retrieve --session <id> "<complete need>"` command and `rightmemory_retrieve(session_id, need)` MCP tool work with this setting. Writer and other role settings remain independent. The default backend is `agent`.
 
-If the service cannot connect, times out, or returns an error or invalid response, retrieval sends the same query to the configured agent retriever. The existing `[retrieve.agent_cli]` or `[retrieve.model]` settings supply that fallback; a global `[agent_cli]` provider also works. The agent is started only when needed and retains its normal session, rendering, and output rules, including its usual latency and token cost. The embedding ten-entry limit does not apply to its output. A warning records the fallback, with an event in the debug trace when enabled. Every subsequent query tries embedding retrieval again. Without agent settings, service failures are reported directly. Invalid Memory, source consistency failures, and local output-limit errors remain visible rather than triggering fallback; successful results are left for the calling agent to judge.
+The optional `[retrieve.filter]` table enables filtering through the installed Codex SDK and existing Codex login. Its defaults are `gpt-6-luna` and `low`; omit the table for unfiltered retrieval. Each filter call receives the complete query and selected source material, combines relevant information, and preserves conditions and uncertainty. Its final reply is ordinary language, without a selection-ID or JSON contract. The filter adds one model call; debug traces separate retrieval and filtering time and record input/output sizes. An empty corpus skips the filter. Filter errors and oversized replies are reported rather than silently returning unfiltered material.
+
+Filter conversations are fresh, ephemeral Codex threads: they stay in memory and are not persisted as chats. Each call uses a temporary empty working directory, omits project documents and the automatic skills catalog, and explicitly disables every configured MCP server. Per-thread settings also disable delegation, optional environment and permission instructions, and optional tools. The filter inherits other Codex feature settings, including `features.respect_system_proxy`. Codex can still supply global user instructions and host tool definitions, so this is not a guaranteed context-free or tool-free model call. These settings apply to the filter without changing the user's global Codex configuration.
+
+Completion or failure releases the thread subscription and closes the connection; no filter conversation is resumed, forked, archived, or retained for later deletion. The normal agent retriever's session mappings and cleanup policy remain independent.
+
+If the service cannot connect, times out, or returns an error or invalid response, retrieval sends the same query to the configured agent retriever. The existing `[retrieve.agent_cli]` or `[retrieve.model]` settings supply that fallback; a global `[agent_cli]` provider also works. The fallback retains its normal session, rendering, and output rules, including its usual latency and token cost; the embedding filter does not run on this path. The embedding ten-entry limit does not apply to fallback output. A warning records the fallback, with an event in the debug trace when enabled. Every subsequent query tries embedding retrieval again. Without agent settings, service failures are reported directly. Invalid Memory, source consistency failures, and local output-limit errors remain visible rather than triggering fallback.
 
 The source index comes from the canonical graph, including F# details, Pursuit context, both Agent Correction collections, valid mirrored MF# imports and their backing resources, and current pending submissions. Pending submissions retain their unsettled status. Local MQ# relationship context is searchable; live provider questions retain the separate `shared-view ask` command. Unsafe or invalid referenced sources fail retrieval instead of disappearing silently.
 
-Retrieval output follows the agent retriever’s grouped Markdown style: shared headings and parent context appear once, original entry identifiers remain in the text, and linked material and Agent Corrections keep their source labels. Ordinary entries have no extra filename/line wrapper. Each selected graph entry retains its own source text and the parent context needed to interpret it, including applicable Pursuit Focus. Selecting a heading does not expand all its children. M# evidence uses source-addressed line passages with complete fenced blocks; S# resources return the complete skill. A long entry can have multiple search passages but occupies one candidate/result slot: embedding search selects its best-matching passage for reranking and the original complete entry is returned. Ordinary entries remain intact up to 2,000 characters. Thus ten results bounds the entry count, not a token budget. The output character limit raises an actionable error rather than silently cutting instructions. Model input limits also fail explicitly instead of truncating a query or passage.
+The source material supplied to the filter, or returned directly when filtering is disabled, follows the agent retriever’s grouped Markdown style: shared headings and parent context appear once, original entry identifiers remain in the text, and linked material and Agent Corrections keep their source labels. Ordinary entries have no extra filename/line wrapper. Each selected graph entry retains its own source text and the parent context needed to interpret it, including applicable Pursuit Focus. Selecting a heading does not expand all its children. M# evidence uses source-addressed line passages with complete fenced blocks; S# resources return the complete skill. Learning sources use `L#` identifiers and contribute complete files, including guidance, experiences, raw evidence, and SKILL.md. A long entry can have multiple search passages but occupies one candidate/result slot: embedding search selects its best-matching passage for reranking and the original complete entry is returned. Ordinary entries remain intact up to 2,000 characters. Thus ten results bounds the entry count, not a token budget. The output character limit raises an actionable error rather than silently cutting instructions. Model input limits also fail explicitly instead of truncating a query or passage.
 
 Each query searches the current source snapshot independently, so the caller supplies a self-contained need and repeated queries may return the same entries. `--include-returned` has no additional effect in this backend. Session bookkeeping lives under `.runtime/sessions/retrieve-embedding/`, separately from the agent retriever's history. Embedding vectors are cached under `.runtime/embedding_retrieval/`; edits, removals, ancestor changes, and embedding-model changes refresh the relevant cached material. Source changes during a model request trigger one fresh attempt before returning an error. The cache is derived state and can be rebuilt.
 
@@ -910,19 +886,17 @@ rightmemory --profile my-project status
 By default these commands manage `insight` and `pruner`, plus `sync` when `[sync].enabled` is true. Pass a target when you want one loop, such as `rightmemory watch start insight`. Managed watcher pid files and logs live under `<memory-root>/.runtime/watch/`.
 
 For a single read-only view of watcher state, Insight trigger
-progress, async update queues, recent previews, and paths to the underlying logs
+progress, curation tasks, pending evidence, and paths to the underlying logs
 or state files, use `rightmemory status`. `rightmemory watch status`
 intentionally stays focused on managed watch process state.
 
-#### Update Provenance
+#### Curation Provenance
 
-Every queued updater outcome retains its exact candidate batch in
-`update_records/<operation-id>.json`. The record lands in the same commit as the
-semantic edit; a no-change outcome lands as a record-only commit. Review the
-record beside that commit's Git diff to see exactly which evidence produced which
-state change. The diff stays authoritative in Git and is not duplicated in the
-record. Explicit Update turns without queued candidates create no provenance
-artifact.
+The parent's publication records which candidate identities and hashes each domain processed.
+The semantic diff remains in Git. Pending candidate files contain the submitted body;
+after all domains finish, the program removes that body from current state rather than
+keeping an additional raw-history collection. Curated cases and experiences preserve
+useful evidence in a form chosen for later work. Existing Git commits are unchanged.
 
 ### Forgetting And History
 
@@ -932,7 +906,7 @@ If a due prune has nothing to remove, the pruner writes an empty `prune: checkpo
 
 The `prune:` commit body is the lightweight ledger. It records the boundary, removed ids, revived ids under grace, and notable skips. A memory item that was pruned and then written back gets grace across two due prune checkpoints by default; after that, the pruner judges it like ordinary active memory again. The memory files do not carry lifecycle metadata.
 
-Ordinary `rightmemory retrieve` searches the current Memory/Pursuit graph and considers relevant Agent Corrections from the fixed collections. `rightmemory history --session <id> "query"` asks the historian to search `prune:` ledgers and Git snapshots for pruned Memory. Historian returns matches as historical context and does not write them back. When old context becomes useful again, submit ordinary update evidence so the updater can judge whether to reactivate it.
+Ordinary `rightmemory retrieve` searches the current Memory/Pursuit graph and considers relevant guidance, fixed Agent Corrections, work experiences, skills, and raw learning evidence. `rightmemory history --session <id> "query"` asks the historian to search `prune:` ledgers and Git snapshots for pruned Memory. Historian returns matches as historical context and does not write them back. When old context becomes useful again, submit the new evidence so the Memory curator can judge whether to reactivate it.
 
 ### Change-Triggered Insight Cycles
 
@@ -942,7 +916,7 @@ Insight can run background cycles through the manager:
 rightmemory watch start insight
 ```
 
-`rightmemory insight watch` checks `<memory-root>/.runtime/insight/trigger-state.json` and writes timestamped reflection artifacts under `insight_logs/` when useful. Insight reads active Memory and prior Insight logs; it edits neither Memory nor Pursuit and does not read RightMemory edit `corrections.md`. With the default `[insight.watch]` settings, each Memory-changing unified update contributes `1.0` point, the trigger threshold is `150`, and the watcher checks every `3000` seconds.
+`rightmemory insight watch` checks `<memory-root>/.runtime/insight/trigger-state.json` and writes timestamped reflection artifacts under `insight_logs/` when useful. Insight reads active Memory and prior Insight logs; it edits neither Memory nor Pursuit and does not read RightMemory edit `corrections.md`. With the default `[insight.watch]` settings, each Memory-changing curation update contributes `1.0` point, the trigger threshold is `150`, and the watcher checks every `3000` seconds.
 
 ```toml
 [insight.watch]
@@ -953,7 +927,7 @@ check_interval_seconds = 3000
 
 A landed Memory-changing Update transaction adds one configured unit to Insight regardless of how many candidates the updater reconciled. No-op and failed updates add no pressure. A successful automatic cycle consumes the configured threshold after it lands or completes as a valid no-op; failed cycles preserve accumulated points. `rightmemory insight watch --interval <seconds>` overrides the trigger-check cadence.
 
-Insight and Pruner watchers hold their own locks under `.runtime/watch/`. A competing watcher exits instead of duplicating work. Unified Update also uses one updater execution lock. Isolated roles may do model work in temporary checkouts, and landing uses the shared write lock before changing the main repository.
+Insight and Pruner watchers hold their own locks under `.runtime/watch/`. A competing watcher exits instead of duplicating work. Configured curation uses one worker and per-task execution ownership. Isolated roles may do model work in temporary checkouts, and landing uses the shared write lock before changing the main repository.
 
 `rightmemory watch stop` writes a PID-bound cooperative stop request. A sleeping
 watcher exits within a few seconds; a watcher doing model work finishes the
@@ -968,7 +942,9 @@ when Windows assigns it a new PID. Run `rightmemory watch start` or
 
 ### Isolated Automatic Writes
 
-Automatic unified-Update, insight, and pruner turns that operate on the main state root run in temporary Git worktrees under `<memory-root>/.runtime/worktrees/` on branches named `rightmemory-isolated-<role>-<uuid>`. Update may commit Memory and Agent Correction files, and runtime adds an immutable candidate record to the same commit for queued work. Pursuit paths are excluded from Update's writable tools and accepted result surface. A queued no-change outcome still commits its candidate record; an explicit Update turn without queued candidates adds no managed artifact. Pruner remains restricted to Memory, while Insight commits `insight_logs/*.md`. Runtime validates complete role-owned results and lands successful commits; empty `prune:` checkpoints are allowed.
+Each parent task prepares one persistent isolated worktree for its domain agents. They edit their assigned files; the parent reviews the combined result and owns staging and commits. Program finalization validates the requested domain scope, records processing, and publishes against the current shared claim. Pursuit is outside ordinary curation's writable surface. A no-change judgment still completes processing; it does not require a model-authored record.
+
+Insight and Pruner run in temporary Git worktrees under `<memory-root>/.runtime/worktrees/`. Pruner remains restricted to ordinary Memory, while Insight commits `insight_logs/*.md`. Runtime validates and lands complete role-owned results; empty `prune:` checkpoints are allowed.
 
 Temporary session and provider state lives under `.runtime/isolated-state/` during an isolated turn and is promoted after successful landing or a valid no-op. Standalone turns seed local message history there. CLI-agent turns start speculative provider work in a fresh one-shot session. Successful ownership state is promoted; if later validation or landing fails, the ownership record alone is preserved so the abandoned internal thread remains eligible for cleanup. Other temporary work is discarded, and the original candidate batch or maintenance trigger balance remains the retry source.
 
@@ -988,11 +964,11 @@ stale_pull_after_hours = 24
 
 When sync is enabled, runtime code handles remote Git synchronization around automatic semantic work. It checks upstream state before model work and pushes after successful synchronized-state commits land. Incoming commits never merge directly into the active checkout: RightMemory merges the exact fetched commit in a leased candidate worktree, invokes `sync-reconciler` there only for synchronized conflicts or semantic validation failures, validates the complete candidate, and then fast-forwards the active root to that exact commit. The isolated-write dirty-main check is separate from remote sync: local synchronized files can block automatic semantic writes even when `[sync].enabled` is false.
 
-Retrieve adds a small active-use safety net. At most once every five minutes it performs a pull-only upstream check before reading memory, with the fetch bounded to two seconds. A clean incoming commit is validated and admitted for the current request; the foreground path never pushes and never invokes `sync-reconciler`. Offline, timed-out, dirty, conflicting, or invalid incoming state does not block retrieval: the request uses the last valid local state, then starts one detached full sync cycle after the response finishes. That cycle owns reconciliation and push when needed, and a shared nonblocking cycle lock prevents duplicate watcher, retrieve, and deferred work. If a clean refresh brings synchronized update candidates, the update worker is woken only after retrieval completes. Historical retrieval remains local.
+Retrieve adds a small active-use safety net. At most once every five minutes it performs a pull-only upstream check before reading memory, with the fetch bounded to two seconds. A clean incoming commit is validated and admitted for the current request; the foreground path never pushes and never invokes `sync-reconciler`. Offline, timed-out, dirty, conflicting, or invalid incoming state does not block retrieval: the request uses the last valid local state, then starts one detached full sync cycle after the response finishes. That cycle owns reconciliation and push when needed, and a shared nonblocking cycle lock prevents duplicate watcher, retrieve, and deferred work. If a clean refresh brings pending candidates, configured curation is woken after retrieval completes; native execution receives readiness notices. Historical retrieval remains local.
 
 The tracked root `.gitignore` is synchronized package-owned control-plane state rather than semantic Memory. Sync admits it through the same regular-file and path-surface checks as other synchronized files, while reinstall never rewrites an existing copy.
 
-Update records and update-queue files are non-graph state, not semantic repair input. Sync transports only canonical immutable `update_records/*.json` plus candidate, recovery, and singleton-lease queue paths, validates their complete schemas before publication, and fails closed on malformed data or conflicts in these paths. `sync-reconciler` never edits or resolves this state, and the queue's global lease fences one updater batch across devices.
+Shared candidates, processing receipts, claims, and withdrawal records are program-owned non-graph state. Sync validates them and mechanically merges compatible immutable evidence or records; a conflicting claim is refused rather than sent to a model. Finalization and merge remove fully processed or withdrawn raw candidates so another device cannot revive them accidentally. `sync-reconciler` may repair curated guidance, experiences, and skills within its allowed surface, while program state stays outside model edits.
 
 Managed watch includes a `sync` target. `rightmemory watch start` starts it when sync is enabled, and `rightmemory watch start sync` runs that target by itself. The watcher is an optional low-latency accelerator; retrieve's bounded check also restores progress during active use when no watcher is running. Every normal watcher cycle fetches the upstream so newly published candidates become locally visible; it pulls immediately when the fetched tip changed. When the tip is unchanged, `stale_pull_after_hours` controls how often a no-change pull checkpoint is recorded. Clean pulls and fresh checks stay deterministic and do not call a model.
 
@@ -1050,12 +1026,14 @@ RightMemory/
 │       └── RETRIEVE_CONTRACT.md
 └── skills/
     ├── maintain-pursuit-map/SKILL.md
+    ├── maintain-rightmemory-system/SKILL.md
     ├── maintain-rightmemory/SKILL.md
     ├── memory-retriever-cli/SKILL.md
     ├── rightmemory-orchestrator-cli/SKILL.md
     ├── rightmemory-auto-orchestrator-cli/SKILL.md
     ├── rightmemory-manager/SKILL.md
-    └── review-agent-guidance-inbox/SKILL.md
+    ├── maintain-agent-guidance/SKILL.md
+    └── maintain-work-skills/SKILL.md
 ```
 
 After install:
@@ -1070,15 +1048,16 @@ After install:
 ├── PURSUITS.md
 ├── PURSUIT_<slug>.md
 ├── corrections.md              # created only when edit feedback is admitted
+├── learning/                   # pending evidence, curated sources, program state
 ├── insight_logs/
-├── update_records/             # immutable exact candidate batches
-├── update_queue/               # appears when synchronized queue state exists
 └── .runtime/                   # machine-local runtime state
 
 ~/.codex/skills/
 ├── rightmemory-auto-orchestrator/SKILL.md
+├── maintain-rightmemory-system/SKILL.md
 ├── maintain-rightmemory/SKILL.md
-├── review-agent-guidance-inbox/SKILL.md
+├── maintain-agent-guidance/SKILL.md
+├── maintain-work-skills/SKILL.md
 ├── maintain-pursuit-map/SKILL.md
 └── rightmemory-manager/SKILL.md
 ```
@@ -1110,12 +1089,12 @@ available to avoid launching an extra process for every Git command.
 
 ## Design Notes
 
-- Memory and Pursuit are separate document trees in one globally addressable graph; Agent Corrections is a third, non-graph semantic module.
+- Ordinary Memory, agent guidance, and work skills have separate curators; Memory and the human-owned Pursuit map retain their shared graph.
 - Memory supports agent retrieval; Pursuit also has a human-facing visual editor over the same canonical Markdown.
 - `MEMORY.md` and `PURSUITS.md` remain useful documents, not routing-only indexes.
-- Approval-gated and automatic orchestration submit durable evidence at natural boundaries; the updater owns Memory and Agent Correction admission, wording, and placement. The user owns Pursuit semantics.
+- The daily entry submits useful evidence at natural boundaries; each domain curator owns its judgment, wording, and placement. The user owns Pursuit semantics.
 - Direct host-agent edits require an explicit maintenance request, using the workflow responsible for that content.
-- `maintain-rightmemory` handles requested direct consolidation; Insight preserves reflective artifacts under its separate runtime boundary.
+- Each curator shares its short core between candidate updates and requested maintenance; Insight preserves reflective artifacts under its separate runtime boundary.
 - `corrections.md` stays RightMemory Edit Feedback rather than becoming Memory, Pursuit, Agent Corrections, or graph content.
 
 See [DESIGN_NOTES.md](DESIGN_NOTES.md) for the Pursuit map's ownership and storage rationale.

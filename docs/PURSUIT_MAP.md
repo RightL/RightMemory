@@ -120,7 +120,7 @@ Pan, zoom, folding, and single or multiple selection are browser-local view stat
 
 Whole-topic formatting stays in the title string, with no style fields or separate metadata. Combined marks use a fixed order: bold outside underline outside strikethrough, such as `**<u>~~Important direction~~</u>**`. One formatting action sends the selected titles through one compound rename operation, so the group is one Undo step. It preserves body, edges, Focus, backing files, and sibling order; anchored node ids also remain unchanged. New stable ids use visible title text, and a title with no visible text is rejected. Existing unusual titles remain readable.
 
-Existing old field blocks remain readable as body text until the user explicitly requests cleanup. Their former `do`, `ask`, and `wait` labels do not control agent actions. Existing plain structural headings and graph-node bullets are preserved; content that cannot be safely edited through the normal map controls is surfaced as a read-only item or diagnostic. Opening the map is not a migration.
+Map items use headings. Plain grouping headings, ordinary Markdown lists including entries that start with inline code, and fenced examples remain valid. A graph-node bullet with an arrowed edge list, such as ``- `item-id` text → []``, is not valid Pursuit content; validation reports it without rewriting the file. Focus entries are heading-id references on their own lines. Opening the map does not convert incompatible data or display graph-node bullets as supported leaves.
 
 When a direction is completed, abandoned, or superseded, remove it through an explicit map edit after considering any independently durable consequence for Memory. Earlier map states remain in Git. A natural branch such as “Later” can express something you still want visible; there is no archived or parked status system.
 
@@ -130,7 +130,7 @@ The human editor and an explicit `maintain-pursuit-map` request are the two norm
 
 Update, ordinary orchestration, and Memory maintenance may read Pursuit. They do not infer, submit, or apply map changes from progress, unfinished work, new ideas, or completion. Update can retain independently durable evidence from a mixed candidate while reporting its Pursuit portion as skipped. Sync repair can reconcile already-authorized map state within its existing bounded repair workflow.
 
-Both install modes include five skills: `rightmemory-auto-orchestrator`, `maintain-pursuit-map`, `maintain-rightmemory`, `review-agent-guidance-inbox`, and `rightmemory-manager`. The three maintenance skills and Manager are available alongside ordinary orchestration. The maintenance skills do not invoke one another or exchange queued map work; Manager uses the workflow that owns the requested surface when the user explicitly asks to change RightMemory.
+Internal executor and native assistant modes each install their daily entry, `maintain-rightmemory-system`, and the three domain maintenance skills. Internal executor modes also install `maintain-pursuit-map` and `rightmemory-manager`. Manager uses the workflow that owns the requested surface when the user explicitly asks to change RightMemory.
 
 ## Implementation Entry Points
 

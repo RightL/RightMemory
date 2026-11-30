@@ -82,7 +82,7 @@ class NativeSyncTests(SyncTestBase):
         head = self._git(self.device, "rev-parse", "HEAD")
         self.assertEqual(head, receipt["landed_commit"])
         self.assertEqual(self._git(self.remote, "rev-parse", "main"), head)
-        memory = (self.device / "MEMORY.md").read_text()
+        memory = (self.device / "MEMORY.md").read_text(encoding="utf-8")
         self.assertIn("local durable fact", memory)
         self.assertIn("remote durable fact", memory)
         again = NativeSyncRepair(self.device).complete(task["task_id"])
@@ -222,14 +222,17 @@ class NativeSyncTests(SyncTestBase):
         self.assertEqual(retried["sync"]["status"], "pushed")
 
     def test_native_candidate_cannot_change_valid_program_owned_state(self):
-        from rightmemory.guidance import GUIDANCE_INBOX_PATH, GUIDANCE_INBOX_HEADING
+        from rightmemory.learning import LearningClaim, write_learning_claim
 
         task = self._begin()
         worktree = Path(task["worktree"])
-        (worktree / GUIDANCE_INBOX_PATH).write_text(GUIDANCE_INBOX_HEADING + "\n", encoding="utf-8")
-        self._git(worktree, "add", GUIDANCE_INBOX_PATH)
+        path = write_learning_claim(worktree, LearningClaim(
+            "memory", "1" * 32, "2" * 32, "memory-" + "3" * 32,
+            task["base_commit"], (), (), "maintain", "test",
+        ))
+        self._git(worktree, "add", path.relative_to(worktree).as_posix())
         self._resolve(task)
-        with self.assertRaisesRegex(RuntimeError, "program-owned"):
+        with self.assertRaisesRegex(RuntimeError, "immutable learning"):
             self.repair.complete(task["task_id"])
         self.assertEqual(self._git(self.device, "rev-parse", "HEAD"), self.start)
 
@@ -304,6 +307,34 @@ class NativeSyncTests(SyncTestBase):
         self._git(Path(repair["worktree"]), "add", "MEMORY.md")
         self._git(Path(repair["worktree"]), "commit", "-m", "repair invalid graph")
         self.assertTrue(self.repair.complete(repair["task_id"])["applied"])
+
+    def test_curation_sync_failure_retains_recovery_details_in_cli_and_mcp(self):
+        import io
+        from contextlib import redirect_stdout
+        from rightmemory.curation_cli import main
+        from rightmemory.assistant_mcp import create_mcp_server
+        from tests.test_assistant_mcp import call
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = main(["--root", str(self.device), "begin"])
+        result = json.loads(output.getvalue())
+        self.assertEqual(code, 1)
+        self.assertEqual(result["sync"]["status"], "conflict")
+        self.assertEqual(result["sync_repair"]["status"], "required")
+        result = call(create_mcp_server(self.device), "rightmemory_begin_curation", {})
+        self.assertTrue(result.is_error)
+        self.assertEqual(result.structured_content["sync_repair"]["status"], "required")
+        self.assertEqual(self._git(self.device, "rev-parse", "HEAD"), self.start)
+
+    def test_submission_keeps_captured_evidence_and_surfaces_sync_repair(self):
+        from rightmemory.learning_service import LearningService
+        from rightmemory.learning import list_learning_candidates
+
+        result = LearningService(self.device).submit("s", "new evidence", "r", executor="native")
+        self.assertTrue(result["saved"])
+        self.assertEqual(result["sync_repair"]["status"], "required")
+        self.assertEqual(len(list_learning_candidates(self.device)), 1)
 
     def _process_call(self, *args):
         script = r'''

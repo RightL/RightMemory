@@ -5,11 +5,14 @@ import json
 import os
 import re
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from .automatic_effects import memory_operation_effects, prepare_memory_operation_effects
+from .curation_budget import require_domain_budget
+from .learning import DOMAIN_ROLES, curation_domains
 from .isolated_write import (
     IsolatedWriteResult,
     IsolatedWriteSupervisor,
@@ -19,8 +22,6 @@ from .isolated_write import (
 from .platform import lock_file, unlock_file
 from .semantic_operation import FINAL_PHASES, SemanticOperationStore
 from .session import MemoryWriteLock, _ensure_durable_directory, _ensure_runtime_gitignore, _fsync_directory
-from .update_queue import UpdateCandidate, parse_update_candidate_data, update_candidate_data
-from .update_record import UpdateRecord, UpdateRecordStore
 
 
 _OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -37,8 +38,8 @@ class AssistantWriteTask:
     worktree: Path
     base_commit: str
     branch: str
-    candidates: tuple[UpdateCandidate, ...]
     operation_id: str
+    input_data: dict
     source_commit: str | None = None
     output: str | None = None
     external_finalizer: str | None = None
@@ -47,28 +48,29 @@ class AssistantWriteTask:
 class AssistantWriteManager:
     """Keep native-edit worktrees until a fenced, validated completion is durable."""
 
-    def __init__(self, memory_root: Path):
+    def __init__(self, memory_root: Path, *, role: str = "update"):
+        if role not in {"update", "guidance-curator", "skills-curator", "curation-parent"}:
+            raise ValueError(f"unsupported prepared write role: {role}")
         self.memory_root = Path(memory_root).resolve()
-        self.state_root = self.memory_root / ".runtime" / "assistant-write"
-        self.supervisor = IsolatedWriteSupervisor(self.memory_root, "update")
+        self.role = role
+        self.state_root = self.memory_root / ".runtime" / "assistant-write" / role
+        self.supervisor = IsolatedWriteSupervisor(self.memory_root, role)
 
     def prepare(
         self,
         task_id: str,
-        batch_id: str,
-        candidates: Iterable[UpdateCandidate],
+        input_data: dict,
         *,
         check_current: Callable[[], None] | None = None,
     ) -> AssistantWriteTask:
-        evidence = UpdateRecord.from_candidates(candidates)
-        if evidence.operation_id != batch_id:
-            raise ValueError("assistant batch id does not match its candidate evidence")
+        """Prepare any domain from immutable task identity and candidate proofs."""
+        batch_id = _input_digest(input_data)
         self.supervisor._ensure_repo_root()
         with self._task_locked(task_id):
             task = self._read(task_id)
             if task is not None:
-                if task.batch_id != batch_id or task.candidates != evidence.candidates:
-                    raise ValueError("assistant task already belongs to different candidate evidence")
+                if task.batch_id != batch_id or task.input_data != input_data:
+                    raise ValueError("assistant task already belongs to different frozen input")
                 if check_current is not None:
                     check_current()
                 receipt = SemanticOperationStore(self.memory_root).read(task.operation_id)
@@ -87,7 +89,7 @@ class AssistantWriteManager:
                     task_id,
                     batch_id,
                     self.supervisor._git_stdout(self.memory_root, "rev-parse", "HEAD"),
-                    evidence.candidates,
+                    input_data=input_data,
                 )
                 self._write(task)
                 self._ensure_worktree(task)
@@ -103,13 +105,14 @@ class AssistantWriteManager:
         self,
         task_id: str,
         *,
+        external_finalizer: str,
         output: str = "",
         check_current: Callable[[], None] | None = None,
-        external_finalizer: str | None = None,
     ) -> IsolatedWriteResult:
+        """Freeze and validate semantic edits for the shared claim coordinator."""
         if not isinstance(output, str):
             raise ValueError("assistant output must be a string")
-        finalizer = external_finalizer if external_finalizer is not None else f"assistant:{task_id}"
+        finalizer = external_finalizer
         if not isinstance(finalizer, str) or not finalizer.strip():
             raise ValueError("external_finalizer must be a non-empty string")
         with self._task_locked(task_id):
@@ -137,43 +140,35 @@ class AssistantWriteManager:
                     self.supervisor._run_git(worktree, "cherry-pick", "--allow-empty", commit)
                 # The no-change path must also pass complete graph validation.
                 self.supervisor._validate_candidate(worktree, [])
+                if task.input_data.get("mode") == "maintain":
+                    for domain in curation_domains(task.input_data["domain"]):
+                        require_domain_budget(worktree, domain, state_root=self.memory_root)
                 return task.output or ""
 
-            def retain_evidence(worktree: Path, *_args: object) -> tuple[str, ...]:
-                records = UpdateRecordStore(worktree)
-                if records.root.is_symlink():
-                    raise ValueError("update records must not be a symlink")
-                evidence = UpdateRecord.from_candidates(task.candidates)
-                existing = records.read(task.batch_id)
-                if existing is not None:
-                    if existing != evidence:
-                        raise ValueError("assistant batch already has different retained evidence")
-                    return ()
-                path = records.write(evidence)
-                return (path.relative_to(worktree).as_posix(),)
-
             try:
-                result = self.supervisor.run(
+                return self.supervisor.run(
                     import_commits,
                     operation_id=task.operation_id,
                     operation_input={
-                        "kind": "assistant-update",
-                        "task_id": task.task_id,
-                        "batch_id": task.batch_id,
-                        "base_commit": task.base_commit,
-                        "candidates": [update_candidate_data(item) for item in task.candidates],
+                        "kind": "curation", "role": self.role,
+                        "task_id": task.task_id, "batch_id": task.batch_id,
+                        "base_commit": task.base_commit, "input": task.input_data,
                     },
-                    prepare_managed_artifacts=retain_evidence,
+                    effects_for_outcome=(
+                        lambda paths, commits: memory_operation_effects(self.memory_root, paths, commits)
+                    ) if self.role == "update" or (
+                        self.role == "curation-parent" and "memory" in curation_domains(task.input_data["domain"])
+                    ) else None,
+                    prepare_effects=(
+                        lambda operation_id, worktree: prepare_memory_operation_effects(
+                            self.memory_root, operation_id, worktree,
+                        )
+                    ) if self.role == "update" or (
+                        self.role == "curation-parent" and "memory" in curation_domains(task.input_data["domain"])
+                    ) else None,
                     external_finalizer=finalizer,
                     check_current=check_current,
                 )
-                if external_finalizer is None:
-                    result = self.supervisor.publish_external(
-                        task.operation_id,
-                        external_finalizer=finalizer,
-                        check_current=check_current,
-                    )
-                return result
             except Exception as exc:
                 receipt = SemanticOperationStore(self.memory_root).read(task.operation_id)
                 if receipt is None or receipt.phase == "running":
@@ -226,6 +221,8 @@ class AssistantWriteManager:
             self.memory_root, "rev-list", "--reverse", f"{task.base_commit}..{source_commit}"
         ).splitlines()
         parent = task.base_commit
+        owners = [IsolatedWriteSupervisor(self.memory_root, DOMAIN_ROLES[domain])
+                  for domain in curation_domains(task.input_data["domain"])] if self.role == "curation-parent" else []
         for commit in commits:
             parents = self.supervisor._git_stdout(
                 self.memory_root, "rev-list", "--parents", "-1", commit
@@ -233,6 +230,11 @@ class AssistantWriteManager:
             if parents != [commit, parent]:
                 raise RuntimeError("assistant worktree must have linear commits from its prepared base")
             self.supervisor._validate_commits(self.memory_root, [commit])
+            if owners and any(
+                not any(owner._is_role_write_path(path) for owner in owners)
+                for path in self.supervisor._commit_paths(self.memory_root, commit)
+            ):
+                raise ValueError("parent result changes files outside its requested domains")
             parent = commit
         return commits
 
@@ -272,16 +274,18 @@ class AssistantWriteManager:
             raise RuntimeError("assistant worktree identity does not match its prepared task")
 
     def _task(
-        self, task_id: str, batch_id: str, base_commit: str, candidates: tuple[UpdateCandidate, ...],
+        self, task_id: str, batch_id: str, base_commit: str,
         *, source_commit: str | None = None, output: str | None = None,
         external_finalizer: str | None = None,
+        input_data: dict,
     ) -> AssistantWriteTask:
         digest = _task_digest(task_id)
         return AssistantWriteTask(
-            task_id=task_id, batch_id=batch_id, base_commit=base_commit, candidates=candidates,
+            task_id=task_id, batch_id=batch_id, base_commit=base_commit,
             worktree=self.memory_root / ".runtime" / "worktrees" / f"assistant-{digest}",
-            branch=f"rightmemory-assistant-{digest}", operation_id=f"assistant-update-{digest}",
+            branch=f"rightmemory-assistant-{digest}", operation_id=f"assistant-{self.role}-{digest}",
             source_commit=source_commit, output=output, external_finalizer=external_finalizer,
+            input_data=input_data,
         )
 
     def _record_path(self, task_id: str) -> Path:
@@ -295,16 +299,13 @@ class AssistantWriteManager:
         if not path.is_file():
             raise ValueError("assistant task record must be a regular file")
         data = json.loads(path.read_text(encoding="utf-8"))
-        keys = {"version", "task_id", "batch_id", "base_commit", "candidates", "source_commit", "output", "external_finalizer"}
+        keys = {"version", "task_id", "batch_id", "base_commit", "input", "source_commit", "output", "external_finalizer"}
         if not isinstance(data, dict) or set(data) != keys or type(data["version"]) is not int or data["version"] != 1:
             raise ValueError("invalid assistant task record")
         if data["task_id"] != task_id or not isinstance(data["base_commit"], str) or not _OID.fullmatch(data["base_commit"]):
             raise ValueError("invalid assistant task identity or base commit")
-        if not isinstance(data["candidates"], list):
-            raise ValueError("assistant task candidates must be a list")
-        evidence = UpdateRecord.from_candidates(parse_update_candidate_data(item) for item in data["candidates"])
-        if evidence.operation_id != data["batch_id"]:
-            raise ValueError("assistant task batch does not match its candidate evidence")
+        if _input_digest(data["input"]) != data["batch_id"]:
+            raise ValueError("assistant task batch does not match its frozen input")
         source = data["source_commit"]
         if source is None:
             if data["output"] is not None or data["external_finalizer"] is not None:
@@ -316,8 +317,9 @@ class AssistantWriteManager:
         ):
             raise ValueError("invalid assistant task completion")
         return self._task(
-            task_id, data["batch_id"], data["base_commit"], evidence.candidates,
+            task_id, data["batch_id"], data["base_commit"],
             source_commit=source, output=data["output"], external_finalizer=data["external_finalizer"],
+            input_data=data["input"],
         )
 
     def _write(self, task: AssistantWriteTask) -> None:
@@ -326,7 +328,7 @@ class AssistantWriteManager:
         data = {
             "version": 1, "task_id": task.task_id, "batch_id": task.batch_id,
             "base_commit": task.base_commit,
-            "candidates": [update_candidate_data(item) for item in task.candidates],
+            "input": task.input_data,
             "source_commit": task.source_commit, "output": task.output,
             "external_finalizer": task.external_finalizer,
         }
@@ -367,3 +369,10 @@ def _task_digest(task_id: str) -> str:
     if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 200 or any(c in task_id for c in "\0\r\n"):
         raise ValueError("assistant task id must be a non-empty single-line string of at most 200 characters")
     return hashlib.sha256(task_id.encode("utf-8")).hexdigest()
+
+
+def _input_digest(input_data: dict) -> str:
+    if not isinstance(input_data, dict):
+        raise ValueError("prepared task input must be an object")
+    encoded = json.dumps(input_data, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

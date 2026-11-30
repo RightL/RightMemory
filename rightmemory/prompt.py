@@ -2,18 +2,21 @@ from __future__ import annotations
 
 from importlib import resources
 from pathlib import Path
-from shlex import quote
 
-from .config import MEMORY_ROOT_ENV
+from .config import CURATION_PARENT_ROLE
+from .learning import DOMAIN_ROLES
 from .reference import read_reference
 
 
 ROLE_PROMPTS = {
+    CURATION_PARENT_ROLE,
+    "guidance-curator",
     "historian",
     "insight",
     "pruner",
     "retrieve",
     "shared-view-builder",
+    "skills-curator",
     "sync-reconciler",
     "update",
 }
@@ -22,14 +25,18 @@ ROLE_PROMPTS = {
 def build_cli_agent_instructions(
     memory_root: Path,
     role: str,
+    *,
+    curation_mode: str | None = None,
 ) -> str:
     if role not in ROLE_PROMPTS:
         raise ValueError(f"role must be one of: {_role_list()}")
     schema = read_reference("schema")
     reference_guidance = _role_reference_guidance(role)
-    role_guidance = _read_prompt_file(f"prompts/{role}.md")
+    role_guidance = _role_guidance(role, curation_mode)
     cli_agent_guidance = _cli_agent_guidance(memory_root, role)
-    corrections_store = "- corrections.md\n" if role in {"update", "sync-reconciler"} else ""
+    corrections_store = "- corrections.md\n" if role in {
+        "update", "sync-reconciler", "guidance-curator", "skills-curator", CURATION_PARENT_ROLE,
+    } else ""
     if role == "retrieve":
         final_reply = "Return only the strict JSON retrieve selection required below."
     else:
@@ -44,6 +51,7 @@ RightMemory store:
 - MEMORY_*.md
 - PURSUITS.md
 - PURSUIT_*.md
+- learning/ (evidence, guidance, experience, and reusable skills)
 {corrections_store}- shared_views.toml
 - shares.toml
 - shared_views/<view-id>/view.md, recipe.toml, question.toml, retriever.md
@@ -65,15 +73,17 @@ Role instructions:
 def build_instructions(
     memory_root: Path,
     role: str,
+    *,
+    curation_mode: str | None = None,
 ) -> str:
     if role not in ROLE_PROMPTS:
         raise ValueError(f"role must be one of: {_role_list()}")
     schema = read_reference("schema")
     reference_guidance = _role_reference_guidance(role)
-    role_guidance = _read_prompt_file(f"prompts/{role}.md")
+    role_guidance = _role_guidance(role, curation_mode)
     command_guidance = _command_guidance(role)
     sync_guidance = _sync_guidance(role)
-    tool_guidance = _tool_guidance(role)
+    tool_guidance = _tool_guidance(role, curation_mode)
     if role == "retrieve":
         final_reply = "- Finish through the terminal retrieve-selection output type; do not return natural-language prose."
     else:
@@ -96,7 +106,8 @@ Workspace rule:
 
 RightMemory source of truth:
 - Memory begins at MEMORY.md; Pursuit begins at PURSUITS.md.
-- Agent Corrections uses the fixed MEMORY_agent-corrections-writing.md and MEMORY_agent-corrections-design.md collections.
+- Learning evidence, behavioral guidance, experience, and reusable skills live separately under learning/.
+- Existing Agent Corrections uses the fixed MEMORY_agent-corrections-writing.md and MEMORY_agent-corrections-design.md collections, maintained by guidance curation.
 - F# detail files use the containing tree's MEMORY_<slug>.md or PURSUIT_<slug>.md name.
 - The package-owned module rules define what belongs in Memory, Pursuit, and Agent Corrections.
 - corrections.md contains RightMemory Edit Feedback read by Update; it is not semantic RightMemory state or ordinary retrieval context.
@@ -123,8 +134,8 @@ def _cli_agent_guidance(memory_root: Path, role: str) -> str:
     if role == "retrieve":
         return (
             "\nCLI-agent adaptation:\n"
-            "- Your final response must be exactly one JSON object with only `ids`, `sources`, and "
-            "`recent_candidates`; do not wrap it in Markdown or add prose.\n"
+            "- Your final response must be exactly one JSON object with only `ids` and `sources`; "
+            "do not wrap it in Markdown or add prose.\n"
             "- The `read_*` names in the canonical instructions describe standalone tools. In CLI-agent mode, "
             "inspect the equivalent files with the provider CLI's read-only file tools instead of emitting those tool calls.\n"
             "- Inspect M# and S# backing files only through their schema-derived filenames. Inspect MF# content "
@@ -141,7 +152,7 @@ def _command_guidance(role: str) -> str:
             "- The `rightmemory retrieve` command selected retrieval. Treat every caller message as a read-only "
             "retrieval request without requiring or expecting a dispatch prefix.\n"
             "- Do not edit RightMemory files or use git write tools in this mode. If the caller asks you to preserve "
-            "or change memory, ask them to use `rightmemory update`."
+            "or change memory, direct them to `rightmemory submit` or the relevant maintenance skill."
         )
     if role == "historian":
         return (
@@ -149,13 +160,13 @@ def _command_guidance(role: str) -> str:
             "read-only archaeology request over pruned memory and Git history.\n"
             "- Return historical matches as historical or pruned memory, not active memory. Do not edit memory files."
         )
-    if role == "update":
+    if role == CURATION_PARENT_ROLE:
+        return "- The curation task selects the scope and mode for this isolated worktree."
+    if role in DOMAIN_ROLES.values():
         return (
-            "- The `rightmemory update` command selected unified updating. Treat every caller message as a "
-            "RightMemory candidate without requiring a dispatch prefix.\n"
-            "- A caller message may contain one candidate or an ordered batch. Reconcile the evidence into "
-            "Memory, Agent Corrections, both, or nowhere instead of treating candidate text as final stored "
-            "content. Pursuit is read-only context; skip proposed map changes."
+            "- The curation task selects Update or Maintain within this domain. Update starts from pending "
+            "evidence; Maintain starts from the supplied scope and existing material.\n"
+            "- Work in the task's isolated worktree. Candidate evidence, claims, and receipts are program-owned."
         )
     if role == "pruner":
         return (
@@ -206,13 +217,15 @@ def _sync_guidance(role: str) -> str:
     return ""
 
 
-def _tool_guidance(role: str) -> str:
+def _tool_guidance(role: str, curation_mode: str | None) -> str:
     if role == "retrieve":
         return (
             "Available retrieve tools:\n"
             "- `read_detail(detail_id)` resolves a relevant `F#` id and reads its Memory or Pursuit graph detail.\n"
             "- `read_markdown(markdown_id)` reads the complete line-numbered free-form source for an `M#` heading.\n"
             "- `read_skill(skill_id)` reads the complete skill for an `S#` heading.\n"
+            "- `read_learning(source_id, offset=0, limit=12000)` reads or pages pending evidence, guidance, or work skills from the learning index.\n"
+            "- `search_learning(query, offset=0, limit=20)` searches the complete learning collection by literal terms; an empty query browses it.\n"
             "- `read_mf(mf_id, resource_id=None)` reads a validated mirrored Memory document or one of its "
             "referenced F#, M#, or S# resources."
         )
@@ -263,7 +276,7 @@ def _tool_guidance(role: str) -> str:
     if role == "sync-reconciler":
         guidance += (
             "\n- Commit and edit tools are scoped to `MEMORY.md`, `MEMORY_*.md`, `PURSUITS.md`, `PURSUIT_*.md`, "
-            "`corrections.md`, "
+            "`corrections.md`, curated `learning/guidance/`, `learning/experiences/`, and `learning/skills/` content, "
             "`shared_views.toml`, `shares.toml`, "
             "`shared_views/<view-id>/view.md`, `shared_views/<view-id>/retriever.md`, "
             "`shared_views/<view-id>/recipe.toml`, `shared_views/<view-id>/question.toml`, and `insight_logs/*.md` for sync repair; keep unrelated untracked files out of repair commits "
@@ -271,12 +284,14 @@ def _tool_guidance(role: str) -> str:
             "- `git_discard(paths)` is destructive. Use it for invalid, partial, or unsafe memory-owned "
             "changes after inspecting the diff."
         )
-    elif role == "update":
+    elif role == CURATION_PARENT_ROLE:
         guidance += (
-            "\n- Commit tools are scoped to `MEMORY.md`, `MEMORY_*.md`, and the fixed Agent Corrections "
-            "collections. Pursuit files and `corrections.md` are read-only; keep unrelated files out of commits."
+            "\n- Delegate through `run_curator(domain, instructions)`. Use `git_status`, `git_diff`, and file reads "
+            "to inspect the shared worktree. Use `git_add` and `git_commit` to commit approved changes."
         )
-    else:
+        if curation_mode == "maintain":
+            guidance += "\n- Use `count_curation_tokens(domain)` to recount edited Memory, guidance, or skills."
+    elif role not in DOMAIN_ROLES.values():
         guidance += (
             "\n- Commit tools are scoped to `MEMORY.md` and `MEMORY_*.md`; keep unrelated "
             "untracked files out of memory commits unless the caller explicitly asks about them."
@@ -287,6 +302,7 @@ def _tool_guidance(role: str) -> str:
 def _role_reference_guidance(role: str) -> str:
     guidance = ""
     semantic_writers = {
+        CURATION_PARENT_ROLE,
         "pruner",
         "shared-view-builder",
         "sync-reconciler",
@@ -294,16 +310,23 @@ def _role_reference_guidance(role: str) -> str:
     }
     if role in semantic_writers:
         guidance += "\nMemory rules:\n" f"{read_reference('memory')}\n"
-    if role in {"sync-reconciler", "update"}:
+    if role in {"sync-reconciler", "update", CURATION_PARENT_ROLE}:
         guidance += (
             "\nPursuit rules:\n"
             f"{read_reference('pursuit')}\n"
-            "\nAgent Correction rules:\n"
+        )
+    if role in {"guidance-curator", "sync-reconciler", CURATION_PARENT_ROLE}:
+        guidance += (
+            "\nBehavioral guidance rules:\n"
+            f"{read_reference('guidance')}\n"
+            "\nExisting Agent Correction collections:\n"
             f"{read_reference('agent-correction')}\n"
         )
+    if role in {"skills-curator", "sync-reconciler", CURATION_PARENT_ROLE}:
+        guidance += "\nWork experience and skill rules:\n" f"{read_reference('work-skills')}\n"
     if role in semantic_writers:
         guidance += "\nShared View rules:\n" f"{read_reference('shared-view')}\n"
-    if role in {"sync-reconciler", "update"}:
+    if role in {"sync-reconciler", *DOMAIN_ROLES.values(), CURATION_PARENT_ROLE}:
         guidance += (
             "\nRightMemory edit-correction rules:\n"
             f"{read_reference('edit-correction')}\n"
@@ -313,6 +336,14 @@ def _role_reference_guidance(role: str) -> str:
             "\nRetrieve runtime contract:\n"
             f"{read_reference('retrieve-contract')}\n"
         )
+    return guidance
+
+
+def _role_guidance(role: str, curation_mode: str | None) -> str:
+    guidance = _read_prompt_file(f"prompts/{role}.md")
+    if curation_mode == "maintain" and role in {*DOMAIN_ROLES.values(), CURATION_PARENT_ROLE}:
+        maintenance = _read_prompt_file("prompts/curation-maintenance.md")
+        return f"{guidance.rstrip()}\n\n{maintenance}"
     return guidance
 
 

@@ -13,7 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from .agent_cli_cleanup import AgentCliThreadCleanup, provider_thread_is_expired
 from .codex_sdk import CodexSdkRunner, CodexSdkTiming
-from .config import RUNTIME_ROLES, AgentCliConfig
+from .config import CURATION_PARENT_ROLE, RUNTIME_ROLES, AgentCliConfig
 from .platform import prepare_command
 from .prompt import build_cli_agent_instructions
 from .provider_prefixes import ProviderPrefixRecord, ProviderPrefixStore
@@ -23,6 +23,9 @@ from .provider_threads import ProviderThreadLease, ProviderThreadStore
 
 READ_ROLES = {"historian", "retrieve"}
 WRITE_ROLES = {
+    CURATION_PARENT_ROLE,
+    "guidance-curator",
+    "skills-curator",
     "insight",
     "pruner",
     "shared-view-builder",
@@ -34,7 +37,7 @@ PERSISTENT_POLICY = "persistent"
 ONE_SHOT_POLICY = "one-shot"
 PROCESS_LOCAL_POLICY = "process-local"
 FORK_BASE_POLICY = "fork-base"
-_EMPTY_RETRIEVE_SELECTION = {"ids": [], "sources": [], "recent_candidates": []}
+_EMPTY_RETRIEVE_SELECTION = {"ids": [], "sources": []}
 _PREFIX_BOOTSTRAP_QUERY = (
     "Initialize this Retrieve context without selecting any content. "
     "Return the empty terminal selection."
@@ -64,10 +67,14 @@ class CliAgentExecutor:
         fresh_provider_session: bool = False,
         codex_runner: CodexSdkRunner | None = None,
         trace_event: Callable[..., None] | None = None,
+        curation_config_root: Path | None = None,
+        curation_mode: str | None = None,
     ):
         _validate_role(role)
         self.memory_root = memory_root
         self.state_root = state_root if state_root is not None else memory_root
+        self.curation_config_root = curation_config_root or self.state_root
+        self.curation_mode = curation_mode
         self.role = role
         self.config = config
         self.fresh_provider_session = fresh_provider_session
@@ -314,6 +321,7 @@ class CliAgentExecutor:
             self.role,
             bootstrap_message,
             include_instructions=True,
+            curation_mode=self.curation_mode,
         )
         payload = json.dumps(
             {
@@ -358,6 +366,8 @@ class CliAgentExecutor:
             self.role,
             message,
             include_instructions=not resume,
+            curation_config_root=self.curation_config_root,
+            curation_mode=self.curation_mode,
         )
         created_at = _now()
         if self.config.provider == "codex":
@@ -441,6 +451,7 @@ class CliAgentExecutor:
             self.role,
             message,
             include_instructions=False,
+            curation_mode=self.curation_mode,
         )
         created_at = _now()
         if self.config.provider == "codex":
@@ -720,11 +731,35 @@ def _turn_prompt(
     message: str,
     *,
     include_instructions: bool = True,
+    curation_config_root: Path | None = None,
+    curation_mode: str | None = None,
 ) -> str:
     caller = f"Caller message:\n{message}\n"
     if not include_instructions:
         return caller
-    instructions = build_cli_agent_instructions(memory_root, role).rstrip()
+    instructions = build_cli_agent_instructions(memory_root, role, curation_mode=curation_mode).rstrip()
+    from .learning import DOMAIN_ROLES
+
+    domain = next((key for key, curator_role in DOMAIN_ROLES.items() if role == curator_role), None)
+    if curation_mode == "maintain" and (domain is not None or role == CURATION_PARENT_ROLE):
+        import shlex
+
+        config_root = curation_config_root or memory_root
+        command = shlex.join([
+            "rightmemory", "curate", "--root", str(memory_root), "count", "--domain", domain or "DOMAIN",
+            "--config-root", str(config_root),
+        ])
+        if domain is None:
+            instructions += f"\n\nRecount edited state with `{command}`, using memory, guidance, or skills for DOMAIN."
+        else:
+            from .curation_budget import domain_budget
+
+            budget = domain_budget(memory_root, domain, state_root=config_root)
+            instructions += (
+                f"\n\nRetained-text budget for {domain}: {budget['retained_text_tokens']:,} of "
+                f"{budget['token_limit']:,} {budget['encoding']} tokens. "
+                f"Recount edited state with {command}."
+            )
     return f"{instructions}\n\n{caller}"
 
 

@@ -15,14 +15,17 @@ from pathlib import Path
 from typing import Iterator
 
 from .config import MEMORY_ROOT_ENV, SyncConfig
-from .guidance import (
-    GUIDANCE_INBOX_HEADING,
-    GUIDANCE_INBOX_PATH,
-    GuidanceConflictError,
-    merge_guidance_inbox,
-    validate_guidance_inbox,
-)
 from .isolated_write import WorktreeLease
+from .learning import (
+    is_learning_evidence_path,
+    is_learning_path,
+    is_learning_state_path,
+    learning_evidence_sha256,
+    learning_validation_errors,
+    merge_learning_evidence,
+    retire_processed_learning,
+    validate_learning_candidate_deletion,
+)
 from .platform import (
     detached_process_kwargs,
     lock_file,
@@ -33,13 +36,6 @@ from .platform import (
 from .semantic_operation import FINAL_PHASES, OperationEffect, SemanticOperationRecord, SemanticOperationStore
 from .session import MemoryWriteLock, _ensure_runtime_gitignore, _fsync_directory
 from .tools import MemoryTools
-from .update_queue import validate_update_queue
-from .update_record import validate_update_records
-from .update_coordination import (
-    UPDATE_QUEUE_CANDIDATE_PATH_RE,
-    UPDATE_QUEUE_RECOVERY_PATH_RE,
-    UPDATE_RECORD_PATH_RE,
-)
 
 
 MEMORY_SYNC_PATHS = (
@@ -48,7 +44,6 @@ MEMORY_SYNC_PATHS = (
     "MEMORY_*.md",
     "PURSUITS.md",
     "PURSUIT_*.md",
-    GUIDANCE_INBOX_PATH,
     "corrections.md",
     "shared_views.toml",
     "shares.toml",
@@ -58,15 +53,9 @@ MEMORY_SYNC_PATHS = (
     "shared_views/*/question.toml",
     "shared_views/*/.gitignore",
     "insight_logs/*.md",
-    "update_queue/candidates/*.json",
-    "update_queue/recovery/*.json",
-    "update_queue/lease.json",
-    "update_records/*.json",
+    "learning/**",
 )
 REQUIRED_ROOT_DOCUMENTS = ("MEMORY.md", "PURSUITS.md")
-LEGACY_ROOT_REFERENCE_PATHS = frozenset(
-    {"PURSUIT_RULES.md", "AGENT_CORRECTION_MEMORY_RULES.md"}
-)
 GIT_TIMEOUT_SECONDS = 30
 RETRIEVE_SYNC_REFRESH_SECONDS = 5 * 60
 RETRIEVE_SYNC_FETCH_TIMEOUT_SECONDS = 2
@@ -287,10 +276,6 @@ class SyncManager:
                 )
             return admitted
 
-    def preflight(self, repair: SyncRepair | None = None) -> SyncResult:
-        """Compatibility alias for callers migrating to truthful pull naming."""
-        return self.pull(repair=repair)
-
     def push(self, repair: SyncRepair | None = None) -> SyncResult:
         if not self.config.enabled:
             return SyncResult("disabled", "sync disabled")
@@ -394,10 +379,6 @@ class SyncManager:
         if last_pull is not None and datetime.now(UTC) - last_pull < stale_after:
             return SyncResult("fresh", "last successful pull is fresh")
         return self._admit_fetched(upstream_commit, repair)
-
-    def background_pull(self, repair: SyncRepair | None = None) -> SyncResult:
-        """Compatibility alias for callers migrating to background_sync."""
-        return self.background_sync(repair=repair)
 
     def repair_message(self, result: SyncResult) -> str:
         files = ", ".join(result.files) if result.files else "memory files"
@@ -512,6 +493,7 @@ class SyncManager:
                     "message": inspection.repair.message,
                     "files": inspection.repair.files,
                     "merge_conflicted": inspection.merge_conflicted,
+                    "learning_input_sha256": learning_evidence_sha256(candidate.path),
                 }
             )
             policy_sha256 = self._repair_policy_sha256()
@@ -538,6 +520,7 @@ class SyncManager:
                 "expected_merge_parent": inspection.expected_merge_parent,
                 "merge_conflicted": inspection.merge_conflicted,
                 "repair_input_sha256": repair_input_sha256,
+                "learning_input_sha256": learning_evidence_sha256(candidate.path),
                 "policy_sha256": policy_sha256,
                 **({"executor": "native"} if executor == "native" else {}),
                 "repair_diagnostic": {
@@ -575,6 +558,7 @@ class SyncManager:
                     "message": final_inspection.repair.message,
                     "files": final_inspection.repair.files,
                     "merge_conflicted": final_inspection.merge_conflicted,
+                    "learning_input_sha256": learning_evidence_sha256(candidate.path),
                 }
             )
             if final_input_hash != repair_input_sha256:
@@ -584,8 +568,6 @@ class SyncManager:
             input_data["expected_merge_parent"] = final_inspection.expected_merge_parent
             input_data["merge_conflicted"] = final_inspection.merge_conflicted
 
-        if executor == "native":
-            input_data["protected_input_sha256"] = self._repair_control_sha256(candidate.path)
         record = store.begin(operation_id, input_data)
         if record.phase in FINAL_PHASES:
             if candidate is not None:
@@ -807,63 +789,43 @@ class SyncManager:
         merge = self._run_git(candidate.path, "merge", "--no-edit", upstream_commit)
         if merge.returncode != 0:
             conflicts = self._conflicted_files(candidate.path)
-            if GUIDANCE_INBOX_PATH in conflicts:
-                if len(conflicts) != 1:
-                    return _CandidateInspection(
-                        None,
-                        SyncResult(
-                            "conflict",
-                            "agent guidance inbox conflicted alongside other synchronized state",
-                            conflicts,
-                        ),
-                        start_commit,
-                        upstream_commit,
-                        True,
-                    )
-                guidance_conflict = self._resolve_guidance_conflict(candidate.path)
-                if guidance_conflict is not None:
-                    return _CandidateInspection(
-                        None,
-                        guidance_conflict,
-                        start_commit,
-                        upstream_commit,
-                        True,
-                    )
-                committed = self._run_git(candidate.path, "commit", "--no-edit")
-                if committed.returncode != 0:
-                    return _CandidateInspection(
-                        None,
-                        SyncResult(
-                            "error",
-                            "could not commit deterministic agent guidance merge",
-                            [GUIDANCE_INBOX_PATH],
-                        ),
-                        start_commit,
-                        upstream_commit,
-                        True,
-                    )
-                candidate_commit = self._required_head(candidate.path)
-                invalid = self._validate_candidate(candidate.path, start_commit, candidate_commit)
-                if invalid is None:
-                    return _CandidateInspection(None, None, candidate_commit, None, False)
-                if invalid.status == "error":
-                    return _CandidateInspection(None, invalid, candidate_commit, None, False)
-                return _CandidateInspection(invalid, None, candidate_commit, None, False)
-
-            coordination_conflicts = [
-                path
-                for path in conflicts
-                if (
-                    _is_update_queue_path(path)
-                    or _is_update_record_path(path)
+            evidence_conflicts = [path for path in conflicts if is_learning_evidence_path(path)]
+            if evidence_conflicts:
+                invalid_learning = self._resolve_learning_conflicts(
+                    candidate.path, evidence_conflicts, start_commit, upstream_commit
                 )
+                if invalid_learning is not None:
+                    return _CandidateInspection(None, invalid_learning, start_commit, upstream_commit, True)
+                conflicts = self._conflicted_files(candidate.path)
+                if not conflicts:
+                    invalid_learning = self._normalize_learning_sources(candidate.path, commit=False)
+                    if invalid_learning is not None:
+                        return _CandidateInspection(None, invalid_learning, start_commit, upstream_commit, True)
+                    committed = self._run_git(candidate.path, "commit", "--no-edit")
+                    if committed.returncode != 0:
+                        return _CandidateInspection(
+                            None,
+                            SyncResult("error", "could not commit deterministic learning merge", evidence_conflicts),
+                            start_commit,
+                            upstream_commit,
+                            True,
+                        )
+                    candidate_commit = self._required_head(candidate.path)
+                    invalid = self._validate_candidate(candidate.path, start_commit, candidate_commit)
+                    if invalid is None:
+                        return _CandidateInspection(None, None, candidate_commit, None, False)
+                    if invalid.status == "error":
+                        return _CandidateInspection(None, invalid, candidate_commit, None, False)
+                    return _CandidateInspection(invalid, None, candidate_commit, None, False)
+            coordination_conflicts = [
+                path for path in conflicts if is_learning_state_path(path)
             ]
             if coordination_conflicts:
                 return _CandidateInspection(
                     None,
                     SyncResult(
                         "error",
-                        "incoming update coordination state has a coordination conflict",
+                        "incoming candidate coordination state has a conflict",
                         sorted(coordination_conflicts),
                     ),
                     start_commit,
@@ -880,15 +842,14 @@ class SyncManager:
                     upstream_commit,
                     True,
                 )
-            invalid_queue = _invalid_update_queue_result(candidate.path)
-            if invalid_queue is not None:
-                return _CandidateInspection(
-                    None,
-                    invalid_queue,
-                    start_commit,
-                    upstream_commit,
-                    True,
-                )
+            invalid_learning = self._normalize_learning_sources(candidate.path, commit=False)
+            if invalid_learning is not None:
+                return _CandidateInspection(None, invalid_learning, start_commit, upstream_commit, True)
+            invalid_learning = _invalid_learning_result(candidate.path) or self._validate_learning_history(
+                candidate.path, start_commit, upstream_commit
+            )
+            if invalid_learning is not None:
+                return _CandidateInspection(None, invalid_learning, start_commit, upstream_commit, True)
             return _CandidateInspection(
                 SyncResult("conflict", "incoming candidate has merge conflicts", conflicts),
                 None,
@@ -897,6 +858,9 @@ class SyncManager:
                 True,
             )
 
+        invalid_learning = self._normalize_learning_sources(candidate.path, commit=True)
+        if invalid_learning is not None:
+            return _CandidateInspection(None, invalid_learning, start_commit, upstream_commit, False)
         candidate_commit = self._required_head(candidate.path)
         invalid = self._validate_candidate(candidate.path, start_commit, candidate_commit)
         if invalid is None:
@@ -905,43 +869,164 @@ class SyncManager:
             return _CandidateInspection(None, invalid, candidate_commit, None, False)
         return _CandidateInspection(invalid, None, candidate_commit, None, False)
 
-    def _resolve_guidance_conflict(self, root: Path) -> SyncResult | None:
+    def _normalize_learning_sources(self, root: Path, *, commit: bool) -> SyncResult | None:
+        """A receipt union may finish a candidate even when neither side did."""
+        invalid = _invalid_learning_result(root)
+        if invalid is not None:
+            return invalid
         try:
-            merged = merge_guidance_inbox(
-                self._guidance_stage_text(root, 1),
-                self._guidance_stage_text(root, 2),
-                self._guidance_stage_text(root, 3),
-            )
-        except (GuidanceConflictError, ValueError) as exc:
-            return SyncResult(
-                "conflict",
-                f"agent guidance inbox requires manual review: {exc}",
-                [GUIDANCE_INBOX_PATH],
-            )
-        (root / GUIDANCE_INBOX_PATH).write_text(merged, encoding="utf-8")
-        added = self._run_git(root, "add", "--", GUIDANCE_INBOX_PATH)
-        if added.returncode != 0:
-            return SyncResult(
-                "error",
-                "could not stage deterministic agent guidance merge",
-                [GUIDANCE_INBOX_PATH],
-            )
+            retired = retire_processed_learning(root)
+            if not retired:
+                return None
+            paths = [path.relative_to(root).as_posix() for path in retired]
+            staged = self._run_git(root, "add", "-A", "--", *paths)
+            if staged.returncode:
+                raise RuntimeError("could not stage completed candidate retirement")
+            if commit:
+                result = self._run_git(root, "commit", "-m", "learning: retire completed candidates")
+                if result.returncode:
+                    raise RuntimeError("could not commit completed candidate retirement")
+        except (OSError, ValueError, RuntimeError) as exc:
+            return SyncResult("error", f"invalid synchronized learning state: {exc}")
         return None
 
-    def _guidance_stage_text(self, root: Path, stage: int) -> str:
-        result = self._run_git(root, "show", f":{stage}:{GUIDANCE_INBOX_PATH}")
-        return result.stdout if result.returncode == 0 else GUIDANCE_INBOX_HEADING + "\n"
+    def _resolve_learning_conflicts(
+        self, root: Path, conflicts: list[str], start_commit: str, upstream_commit: str
+    ) -> SyncResult | None:
+        merge_base = self._git_stdout(root, "merge-base", start_commit, upstream_commit)
+        if not merge_base:
+            raise RuntimeError("learning merge has no common ancestor")
+        # Git can mistake a retired source and a new receipt for a rename.
+        # Recover original identities from the trees, never from renamed stages.
+        paths = sorted(
+            {
+                *conflicts,
+                *(
+                    path
+                    for revision in (start_commit, upstream_commit)
+                    for path in self._diff_paths(root, merge_base, revision)
+                    if is_learning_evidence_path(path)
+                ),
+            }
+        )
+        deletions: list[tuple[str, str]] = []
+        for relative in paths:
+            try:
+                stages = [
+                    self._learning_blob(root, f"{revision}:{relative}", missing_ok=True)
+                    for revision in (merge_base, start_commit, upstream_commit)
+                ]
+                versions = [text for text in stages if text is not None]
+                path = root / relative
+                if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != root):
+                    raise ValueError("learning evidence must not traverse symbolic links")
+                if path.exists() and not path.is_file():
+                    raise ValueError("learning evidence must be a regular file")
+                if not versions:
+                    # Directory-rename inference can move a concurrent capture
+                    # to a receipt path absent from every input tree. Rebuild
+                    # its real identity from the source paths collected above.
+                    path.unlink(missing_ok=True)
+                    removed = self._run_git(root, "update-index", "--force-remove", "--", relative)
+                    if removed.returncode != 0:
+                        raise RuntimeError("could not remove inferred learning rename")
+                    continue
+                merged = merge_learning_evidence(relative, *versions)
+                deleted = stages[0] is not None and (stages[1] is None or stages[2] is None)
+                if deleted:
+                    if not relative.startswith("learning/candidates/"):
+                        raise ValueError("processed learning receipts cannot be deleted")
+                    path.unlink(missing_ok=True)
+                    deletions.append((relative, merged))
+                    added = self._run_git(root, "update-index", "--force-remove", "--", relative)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(merged, encoding="utf-8")
+                    added = self._run_git(root, "add", "-f", "--", relative)
+                if added.returncode != 0:
+                    raise RuntimeError("could not stage deterministic learning evidence merge")
+            except (OSError, ValueError, RuntimeError) as exc:
+                return SyncResult("error", f"learning evidence conflict: {exc}", [relative])
+        for relative, original in deletions:
+            try:
+                validate_learning_candidate_deletion(root, relative, original)
+            except (OSError, ValueError) as exc:
+                return SyncResult("error", f"learning evidence conflict: {exc}", [relative])
+        return None
 
-    def _repair_control_sha256(self, root: Path) -> str:
-        paths = self._git_stdout(root, "ls-files", "-z").split("\0")
-        protected = sorted({
-            path for path in paths if path and (
-                _is_update_queue_path(path) or _is_update_record_path(path) or path == GUIDANCE_INBOX_PATH
-            )
-        })
-        return _sha256_json([
-            (path, hashlib.sha256((root / path).read_bytes()).hexdigest()) for path in protected
-        ])
+    def _validate_learning_history(
+        self, root: Path, start_commit: str, candidate_commit: str
+    ) -> SyncResult | None:
+        # Inspect every newly reachable version, including sources added and
+        # removed between syncs. Endpoint diffs cannot prove safe retirement.
+        history = self._run_git(
+            root,
+            "log",
+            "--format=",
+            "--raw",
+            "--no-abbrev",
+            "--full-history",
+            "--diff-merges=separate",
+            "--no-renames",
+            "-z",
+            f"{start_commit}..{candidate_commit}",
+            "--",
+            "learning/candidates",
+            "learning/processed",
+            "learning/withdrawn",
+        )
+        if history.returncode != 0:
+            raise RuntimeError("could not inspect synchronized learning history")
+        versions: dict[str, set[str]] = {}
+        tokens = [token for token in history.stdout.split("\0") if token.strip()]
+        if len(tokens) % 2:
+            raise RuntimeError("invalid learning history path listing")
+        for position in range(0, len(tokens), 2):
+            header, relative = tokens[position : position + 2]
+            fields = header.strip().split()
+            if len(fields) != 5 or not fields[0].startswith(":"):
+                raise RuntimeError("invalid learning history object listing")
+            if not is_learning_evidence_path(relative):
+                return SyncResult("error", "noncanonical learning evidence in synchronized history", [relative])
+            for mode, blob in ((fields[0][1:], fields[2]), (fields[1], fields[3])):
+                if mode == "000000":
+                    continue
+                if mode not in {"100644", "100755"}:
+                    return SyncResult("error", "non-regular learning evidence in synchronized history", [relative])
+                versions.setdefault(relative, set()).add(blob)
+        for relative, blobs in sorted(versions.items()):
+            path = root / relative
+            try:
+                current = path.read_text(encoding="utf-8") if path.is_file() else None
+                for blob in sorted(blobs):
+                    original = self._learning_blob(root, blob)
+                    if original is None:
+                        raise ValueError("learning history source is unavailable")
+                    if current is not None:
+                        merge_learning_evidence(relative, original, current)
+                    elif relative.startswith("learning/candidates/"):
+                        validate_learning_candidate_deletion(root, relative, original)
+                    else:
+                        raise ValueError("processed learning receipts cannot be deleted")
+            except (OSError, ValueError, RuntimeError) as exc:
+                return SyncResult("error", f"invalid synchronized learning history: {exc}", [relative])
+        return None
+
+    def _learning_blob(self, root: Path, object_name: str, *, missing_ok: bool = False) -> str | None:
+        # Unlike command diagnostics, evidence must decode without replacement.
+        result = subprocess.run(
+            ["git", "cat-file", "blob", object_name],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+        if result.returncode != 0:
+            if missing_ok:
+                return None
+            raise RuntimeError("could not read learning evidence from Git")
+        return result.stdout.decode("utf-8")
 
     def _validate_repair_commit(
         self,
@@ -970,10 +1055,8 @@ class SyncManager:
         status = self._git_stdout(candidate.path, "status", "--porcelain")
         if status:
             raise RuntimeError("sync repair candidate has uncommitted changes")
-        if record.input_data.get("executor") == "native" and (
-            self._repair_control_sha256(candidate.path) != record.input_data["protected_input_sha256"]
-        ):
-            raise RuntimeError("sync repair changed program-owned coordination state")
+        if learning_evidence_sha256(candidate.path) != _required_record_string(record, "learning_input_sha256"):
+            raise RuntimeError("sync repair changed immutable learning evidence or processed receipts")
         invalid = self._validate_candidate(
             candidate.path,
             _required_record_string(record, "active_start_commit"),
@@ -999,50 +1082,28 @@ class SyncManager:
         invalid_files = self._non_regular_paths(candidate_root, changed_paths)
         if invalid_files:
             return SyncResult("error", "sync candidate contains a missing or non-regular required path", invalid_files)
-        invalid_guidance = _invalid_guidance_result(candidate_root)
-        if invalid_guidance is not None:
-            return invalid_guidance
-        invalid_queue = _invalid_update_queue_result(candidate_root)
-        if invalid_queue is not None:
-            return invalid_queue
-        invalid_records = _invalid_update_records_result(candidate_root)
-        if invalid_records is not None:
-            return invalid_records
+        invalid_learning = _invalid_learning_result(candidate_root) or self._validate_learning_history(
+            candidate_root, start_commit, candidate_commit
+        )
+        if invalid_learning is not None:
+            return invalid_learning
         return self._invalid_graph_result(candidate_root)
 
     def _active_preflight(self) -> SyncResult | None:
         if not self._is_git_repo():
             return SyncResult("unconfigured", "sync unconfigured")
         conflicted = self._conflicted_files(self.memory_root)
-        if GUIDANCE_INBOX_PATH in conflicted:
-            return SyncResult(
-                "error",
-                "agent guidance inbox has unresolved Git conflicts and requires manual review",
-                conflicted,
-            )
         if conflicted:
             return SyncResult("conflict", "local synchronized state is already conflicted", conflicted)
         dirty = self._dirty_memory_files()
-        if GUIDANCE_INBOX_PATH in dirty:
-            return SyncResult(
-                "error",
-                "agent guidance inbox has uncommitted changes and requires manual review",
-                dirty,
-            )
         if dirty:
             return SyncResult("dirty", "local memory has uncommitted changes", dirty)
         invalid_files = self._non_regular_paths(self.memory_root, ())
         if invalid_files:
             return SyncResult("conflict", "local memory root is incomplete", invalid_files)
-        invalid_guidance = _invalid_guidance_result(self.memory_root)
-        if invalid_guidance is not None:
-            return invalid_guidance
-        invalid_queue = _invalid_update_queue_result(self.memory_root)
-        if invalid_queue is not None:
-            return invalid_queue
-        invalid_records = _invalid_update_records_result(self.memory_root)
-        if invalid_records is not None:
-            return invalid_records
+        invalid_learning = _invalid_learning_result(self.memory_root)
+        if invalid_learning is not None:
+            return invalid_learning
         return self._invalid_graph_result(self.memory_root)
 
     def _capture_valid_tip(self, upstream_commit: str) -> str | SyncResult:
@@ -1064,6 +1125,9 @@ class SyncManager:
                         "sync refused local commits containing paths outside the synchronized state",
                         sorted(unexpected),
                     )
+                invalid_learning = self._validate_learning_history(self.memory_root, upstream_commit, captured)
+                if invalid_learning is not None:
+                    return invalid_learning
                 return captured
         except Exception as exc:
             return SyncResult("error", f"sync failed: {type(exc).__name__}: {exc}")
@@ -1127,6 +1191,7 @@ class SyncManager:
                     "message": inspection.repair.message,
                     "files": inspection.repair.files,
                     "merge_conflicted": inspection.merge_conflicted,
+                    "learning_input_sha256": learning_evidence_sha256(candidate.path),
                 }
             )
             if recreated_hash != repair_input_sha256:
@@ -1330,13 +1395,25 @@ class SyncManager:
         result = self._git("status", "--porcelain", "--", *MEMORY_SYNC_PATHS)
         if result.returncode != 0:
             return []
-        return [path for path in _porcelain_paths(result.stdout) if _is_sync_path(path)]
+        paths = {path for path in _porcelain_paths(result.stdout) if _is_sync_path(path)}
+        # Protect program-owned state even when Git ignores it, and inspect
+        # both sides of the index without Git path quoting.
+        for args in (
+            ("diff", "--name-only", "--no-renames", "-z", "--", "learning"),
+            ("diff", "--cached", "--name-only", "--no-renames", "-z", "--", "learning"),
+            ("ls-files", "--others", "-z", "--", "learning"),
+        ):
+            learning = self._git(*args)
+            if learning.returncode != 0:
+                raise RuntimeError("could not inspect dirty learning state")
+            paths.update(path for path in learning.stdout.split("\0") if is_learning_path(path))
+        return sorted(paths)
 
     def _conflicted_files(self, root: Path) -> list[str]:
-        result = self._run_git(root, "diff", "--name-only", "--diff-filter=U")
+        result = self._run_git(root, "diff", "--name-only", "--diff-filter=U", "-z")
         if result.returncode != 0:
             return []
-        return sorted(line.strip() for line in result.stdout.splitlines() if line.strip())
+        return sorted(path for path in result.stdout.split("\0") if path)
 
     def _invalid_graph_result(self, root: Path) -> SyncResult | None:
         validation = MemoryTools(root, role="sync-reconciler").validate_memory(
@@ -1547,44 +1624,13 @@ class SyncManager:
 
 
 def _is_sync_path(path: str) -> bool:
-    if path in LEGACY_ROOT_REFERENCE_PATHS:
-        return False
-    if path.startswith("update_queue/"):
-        return _is_update_queue_path(path)
-    if path.startswith("update_records/"):
-        return _is_update_record_path(path)
+    if path.startswith("learning/"):
+        return is_learning_path(path)
     for pattern in MEMORY_SYNC_PATHS:
         expression = re.escape(pattern).replace(r"\*", "[^/]*")
         if re.fullmatch(expression, path):
             return True
     return False
-
-
-def _invalid_guidance_result(root: Path) -> SyncResult | None:
-    path = root / GUIDANCE_INBOX_PATH
-    if not path.exists() and not path.is_symlink():
-        return None
-    if path.is_symlink() or not path.is_file():
-        return SyncResult(
-            "error",
-            "agent guidance inbox must be a regular file",
-            [GUIDANCE_INBOX_PATH],
-        )
-    try:
-        errors = validate_guidance_inbox(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError) as exc:
-        return SyncResult(
-            "error",
-            f"agent guidance inbox could not be read: {exc}",
-            [GUIDANCE_INBOX_PATH],
-        )
-    if not errors:
-        return None
-    return SyncResult(
-        "error",
-        "invalid agent guidance inbox:\n" + "\n".join(f"- {item}" for item in errors),
-        [GUIDANCE_INBOX_PATH],
-    )
 
 
 def _utc_now(value: datetime | None = None) -> datetime:
@@ -1594,47 +1640,14 @@ def _utc_now(value: datetime | None = None) -> datetime:
     return current.astimezone(UTC)
 
 
-def _is_update_queue_path(path: str) -> bool:
-    return (
-        path == "update_queue/lease.json"
-        or UPDATE_QUEUE_CANDIDATE_PATH_RE.fullmatch(path) is not None
-        or UPDATE_QUEUE_RECOVERY_PATH_RE.fullmatch(path) is not None
-    )
-
-
-def _is_update_record_path(path: str) -> bool:
-    return UPDATE_RECORD_PATH_RE.fullmatch(path) is not None
-
-
-def _invalid_update_queue_result(root: Path) -> SyncResult | None:
-    diagnostics = validate_update_queue(root)
+def _invalid_learning_result(root: Path) -> SyncResult | None:
+    diagnostics = learning_validation_errors(root)
     if not diagnostics:
         return None
-    files = sorted(
-        {
-            diagnostic.partition(":")[0]
-            for diagnostic in diagnostics
-            if diagnostic.partition(":")[0] == "update_queue"
-            or diagnostic.partition(":")[0].startswith("update_queue/")
-        }
-    )
     return SyncResult(
         "error",
-        "invalid synchronized update queue:\n" + "\n".join(f"- {item}" for item in diagnostics),
-        files,
-    )
-
-
-def _invalid_update_records_result(root: Path) -> SyncResult | None:
-    diagnostics = validate_update_records(root)
-    if not diagnostics:
-        return None
-    files = sorted({item.partition(":")[0] for item in diagnostics})
-    return SyncResult(
-        "error",
-        "invalid synchronized update records:\n"
-        + "\n".join(f"- {item}" for item in diagnostics),
-        files,
+        "invalid synchronized learning state:\n" + "\n".join(f"- {item}" for item in diagnostics),
+        sorted({item.partition(":")[0] for item in diagnostics}),
     )
 
 

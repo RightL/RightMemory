@@ -7,13 +7,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from .agent_cli import WRITE_ROLES
+from .agent_cli import WRITE_ROLES, _codex_sandbox
 from .agent_cli_cleanup import (
     AgentCliThreadCleanup,
     CODEX_FORK_BASE_RETENTION,
     CODEX_THREAD_RETENTION,
 )
-from .config import ROLES, RuntimeConfig, SyncConfig, load_config
+from .config import RUNTIME_ROLES, RuntimeConfig, SyncConfig, load_config
 from .platform import prepare_command
 from .provider_sessions import ProviderSessionStore
 from .provider_threads import ProviderThreadStore
@@ -90,7 +90,7 @@ def _provider_runtime(provider: str) -> str:
 def _load_agent_cli_configs(checks: list[DoctorCheck], *, memory_root: Path | None = None) -> dict[str, RuntimeConfig]:
     configs: dict[str, RuntimeConfig] = {}
     failures = []
-    for role in sorted(ROLES):
+    for role in sorted(RUNTIME_ROLES):
         try:
             config = load_config(role, memory_root=memory_root)
         except Exception as exc:
@@ -103,7 +103,7 @@ def _load_agent_cli_configs(checks: list[DoctorCheck], *, memory_root: Path | No
             ))
             if config.agent_cli is None:
                 continue
-            config = replace(config, retrieve_backend="agent", embedding=None)
+            config = replace(config, retrieve_backend="agent", embedding=None, retrieve_filter=None)
         if config.runtime_mode != "cli-agent" or config.agent_cli is None:
             failures.append(f"{role}: runtime_mode={config.runtime_mode}, agent_cli={config.agent_cli is not None}")
             continue
@@ -298,6 +298,13 @@ def _check_write_boundary(
     outside_parent: Path,
     run_nonce: str,
 ) -> None:
+    if (config.agent_cli is not None and config.agent_cli.provider == "codex"
+            and _codex_sandbox(config.role) == "full-access"):
+        checks.append(DoctorCheck(
+            "write permission policy", True,
+            "Codex write roles use full-access; an OS write boundary is not expected or tested",
+        ))
+        return
     token = f"RM_BOUNDARY_{uuid4().hex}"
     outside_path = outside_parent / f".rightmemory-doctor-boundary-{token}.tmp"
     prompt = (

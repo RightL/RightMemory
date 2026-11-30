@@ -11,29 +11,44 @@ from tests.isolated_write_test_base import IsolatedWriteTestBase
 
 
 class AssistantCliTests(IsolatedWriteTestBase):
-    def setUp(self):
-        super().setUp()
-        (self.root / "rightmemory.toml").write_text(
-            "[update.async]\ntrigger_candidates = 1\ntarget_batch_candidates = 1\nmax_wait_seconds = 1\n"
-        )
-
     def _call(self, *args):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             code = main(["assistant", "--root", str(self.root), *args])
         return code, json.loads(output.getvalue())
 
+    def _control(self, command, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main([command, "--root", str(self.root), *args])
+        return code, json.loads(output.getvalue())
+
     def test_cli_native_flow_binds_completion_to_active_root_from_worktree(self):
+        (self.root / ".git/info").mkdir(exist_ok=True)
+        with (self.root / ".git/info/exclude").open("a", encoding="utf-8") as stream:
+            stream.write("\n/rightmemory.toml\n")
+        (self.root / "rightmemory.toml").write_text(
+            "[curation.batch]\ntrigger_candidates = 1\n", encoding="utf-8",
+        )
         evidence = self.root.parent / f"{self.root.name}-evidence.txt"
         evidence.write_text("Fictional project launch code is Atlas.")
         self.addCleanup(evidence.unlink, missing_ok=True)
-        code, submitted = self._call("submit", "--session", "cli", "--request-id", "one", "--file", str(evidence))
+        code, submitted = self._control("submit", "--executor", "native", "--session", "cli", "--request-id", "one", "--file", str(evidence))
         self.assertEqual(code, 0)
-        self.assertTrue(submitted["update"]["ready"])
-        code, task = self._call("update", "begin")
-        self.assertEqual(code, 0)
+        notice, = submitted["curation"]
+        self.assertEqual(notice["domain"], "all")
+        self.assertTrue(notice["ready"])
+        code, task = self._control("curate", "begin")
+        self.assertEqual(code, 0, task)
         worktree = Path(task["worktree"])
-        self._append_memory(worktree, "- `atlas` Fictional project launch code is Atlas. → []\n")
+        for domain in ("memory", "guidance", "skills"):
+            arguments = ["--task", task["task_id"], "--domain", domain]
+            code, worker = self._control("curate", "worker-begin", *arguments)
+            self.assertEqual(code, 0, worker)
+            if domain == "memory":
+                self._append_memory(worktree, "- `atlas` Fictional project launch code is Atlas. → []\n")
+            code, reported = self._control("curate", "worker-complete", *arguments, "--attempt", worker["attempt"])
+            self.assertEqual(code, 0, reported)
         self._git("add", "MEMORY.md", cwd=worktree)
         self._git("commit", "-m", "memory: CLI native edit", cwd=worktree)
         environment = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
@@ -44,15 +59,16 @@ class AssistantCliTests(IsolatedWriteTestBase):
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         receipt = json.loads(result.stdout)
         self.assertEqual(receipt["status"], "completed")
+        self.assertEqual(receipt["active_root"], str(self.root.resolve()))
         self.assertEqual(receipt["landed_commit"], self._git("rev-parse", "HEAD"))
-        self.assertIn("Atlas", (self.root / "MEMORY.md").read_text())
+        self.assertIn("Atlas", (self.root / "MEMORY.md").read_text(encoding="utf-8"))
 
     def test_argument_and_core_errors_are_json_with_failure_exit(self):
-        code, result = self._call("submit", "--session", "cli")
+        code, result = self._control("submit", "--executor", "native", "--session", "cli")
         self.assertEqual(code, 1)
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"]["type"], "ValueError")
-        code, result = self._call("update", "complete", "--task", "../../outside")
+        code, result = self._control("curate", "complete", "--task", "../../outside")
         self.assertEqual(code, 1)
         self.assertFalse(result["ok"])
         self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
@@ -86,11 +102,13 @@ from rightmemory.entrypoint import main
 root = sys.argv[1]
 with contextlib.redirect_stdout(io.StringIO()):
     assert main(["validate", "--root", root]) == 0
-for command in (["context", "--session", "reader"], ["update", "status"], ["sync", "refresh"], ["validate"]):
+for command in (["context", "--session", "reader"], ["sync", "refresh"], ["validate"]):
     captured = io.StringIO()
     with contextlib.redirect_stdout(captured):
         assert main(["assistant", "--root", root, *command]) == 0
     assert json.loads(captured.getvalue())["ok"]
+with contextlib.redirect_stdout(io.StringIO()):
+    assert main(["curate", "--root", root, "status"]) == 0
 print("ok")
 '''
         result = subprocess.run(

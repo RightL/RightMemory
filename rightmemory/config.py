@@ -20,9 +20,10 @@ ROLES = {
     "retrieve",
     "shared-view-builder",
     "sync-reconciler",
-    "update",
 }
-RUNTIME_ROLES = ROLES
+CURATOR_ROLES = {"guidance-curator", "skills-curator"}
+CURATION_PARENT_ROLE = "curation-parent"
+RUNTIME_ROLES = ROLES | CURATOR_ROLES | {"update", CURATION_PARENT_ROLE}
 MODEL_FALLBACK_ROLES = (
     "update",
     "insight",
@@ -33,9 +34,6 @@ MODEL_FALLBACK_ROLES = (
 )
 DEFAULT_MAX_TOOL_RETRIES = 10
 DEFAULT_RETRIEVE_MAX_OUTPUT_CHARS = 100_000
-DEFAULT_UPDATE_TRIGGER_CANDIDATES = 15
-DEFAULT_UPDATE_TARGET_BATCH_CANDIDATES = 30
-DEFAULT_UPDATE_MAX_WAIT_SECONDS = 24 * 60 * 60
 DEFAULT_SYNC_STALE_PULL_HOURS = 24
 DEFAULT_PRUNER_GENERATION_COMMITS = 70
 DEFAULT_PRUNER_REVIVAL_GRACE_CHECKPOINTS = 2
@@ -67,14 +65,6 @@ class SyncConfig:
 
 
 @dataclass(frozen=True)
-class AsyncUpdateConfig:
-    memory_root: Path = MEMORY_ROOT
-    trigger_candidates: int = DEFAULT_UPDATE_TRIGGER_CANDIDATES
-    target_batch_candidates: int = DEFAULT_UPDATE_TARGET_BATCH_CANDIDATES
-    max_wait_seconds: int = DEFAULT_UPDATE_MAX_WAIT_SECONDS
-
-
-@dataclass(frozen=True)
 class InsightWatchConfig:
     memory_root: Path = MEMORY_ROOT
     trigger_points: float = DEFAULT_INSIGHT_TRIGGER_POINTS
@@ -87,6 +77,26 @@ class PrunerConfig:
     memory_root: Path = MEMORY_ROOT
     generation_commits: int = DEFAULT_PRUNER_GENERATION_COMMITS
     revival_grace_checkpoints: int = DEFAULT_PRUNER_REVIVAL_GRACE_CHECKPOINTS
+
+
+@dataclass(frozen=True)
+class CurationBatchConfig:
+    memory_root: Path = MEMORY_ROOT
+    trigger_candidates: int = 15
+    target_batch_candidates: int = 30
+    max_wait_seconds: int = 86_400
+
+
+@dataclass(frozen=True)
+class CurationTokenLimits:
+    memory: int = 16_000
+    guidance: int = 4_000
+    skills: int = 24_000
+
+    def for_domain(self, domain: str) -> int:
+        if domain not in {"memory", "guidance", "skills"}:
+            raise ValueError(f"unknown curation domain: {domain}")
+        return getattr(self, domain)
 
 
 @dataclass(frozen=True)
@@ -123,6 +133,7 @@ class RuntimeConfig:
     fresh_provider_session: bool = False
     retrieve_backend: str = "agent"
     embedding: EmbeddingRetrieveConfig | None = None
+    retrieve_filter: AgentCliConfig | None = None
 
     def __post_init__(self) -> None:
         if self.state_root is _STATE_ROOT_UNSET:
@@ -150,16 +161,20 @@ def load_config(role: str, memory_root: Path | None = None) -> RuntimeConfig:
                 state_root=root,
                 retrieve_backend="embedding",
                 embedding=_embedding_config(role_section.get("embedding")),
+                retrieve_filter=_retrieve_filter_config(role_section["filter"]) if "filter" in role_section else None,
                 retrieve_max_output_chars=_retrieve_max_output_chars(role, role_section),
                 debug_trace=_debug_trace(data.get("debug", {})),
                 sync=_sync_config(data.get("sync", {}), memory_root=root),
             )
             if _has_executor_config(role_section) or "agent_cli" in data:
                 fallback = _executor_runtime_config(role, data, role_section, root)
-                return replace(fallback, retrieve_backend="embedding", embedding=config.embedding)
+                return replace(fallback, retrieve_backend="embedding", embedding=config.embedding,
+                               retrieve_filter=config.retrieve_filter)
             return config
         if "embedding" in role_section:
             raise ValueError('[retrieve.embedding] requires backend = "embedding"')
+        if "filter" in role_section:
+            raise ValueError('[retrieve.filter] requires backend = "embedding"')
     return _executor_runtime_config(role, data, role_section, root)
 
 
@@ -216,63 +231,6 @@ def _executor_runtime_config(
         retrieve_max_output_chars=_retrieve_max_output_chars(role, role_section),
         debug_trace=_debug_trace(data.get("debug", {})),
         sync=_sync_config(data.get("sync", {}), memory_root=root),
-    )
-
-
-def load_async_update_config(memory_root: Path | None = None) -> AsyncUpdateConfig:
-    root = _active_memory_root(memory_root)
-    data = _load_raw_config(memory_root)
-
-    if not root.exists():
-        raise FileNotFoundError(f"RightMemory memory root does not exist: {root}")
-
-    _reject_unknown_keys(data, _top_level_keys(), "top-level")
-    section = data.get("update", {})
-    if section is None:
-        section = {}
-    if not isinstance(section, dict):
-        raise ValueError("[update] must be a TOML table")
-    _reject_unknown_keys(section, {"model", "agent_cli", "async"}, "[update]")
-
-    async_section = section.get("async", {})
-    if async_section is None:
-        async_section = {}
-    if not isinstance(async_section, dict):
-        raise ValueError("[update.async] must be a TOML table")
-    _reject_unknown_keys(
-        async_section,
-        {"trigger_candidates", "target_batch_candidates", "max_wait_seconds"},
-        "[update.async]",
-    )
-
-    trigger_candidates = _positive_integer(
-        async_section,
-        "trigger_candidates",
-        DEFAULT_UPDATE_TRIGGER_CANDIDATES,
-        "[update.async]",
-    )
-    target_batch_candidates = _positive_integer(
-        async_section,
-        "target_batch_candidates",
-        DEFAULT_UPDATE_TARGET_BATCH_CANDIDATES,
-        "[update.async]",
-    )
-    if target_batch_candidates < trigger_candidates:
-        raise ValueError(
-            "[update.async].target_batch_candidates must be greater than or equal to "
-            "[update.async].trigger_candidates"
-        )
-    max_wait_seconds = _positive_integer(
-        async_section,
-        "max_wait_seconds",
-        DEFAULT_UPDATE_MAX_WAIT_SECONDS,
-        "[update.async]",
-    )
-    return AsyncUpdateConfig(
-        memory_root=root,
-        trigger_candidates=trigger_candidates,
-        target_batch_candidates=target_batch_candidates,
-        max_wait_seconds=max_wait_seconds,
     )
 
 
@@ -370,6 +328,53 @@ def load_sync_config(memory_root: Path | None = None) -> SyncConfig:
     return _sync_config(data.get("sync", {}), memory_root=root)
 
 
+def load_curation_batch_config(memory_root: Path | None = None) -> CurationBatchConfig:
+    root = _active_memory_root(memory_root)
+    data = _load_raw_config(memory_root)
+    if not root.exists():
+        raise FileNotFoundError(f"RightMemory memory root does not exist: {root}")
+    _reject_unknown_keys(data, _top_level_keys(), "top-level")
+    section = data.get("curation", {})
+    if not isinstance(section, dict):
+        raise ValueError("[curation] must be a TOML table")
+    _reject_unknown_keys(section, {"batch", "token_limits"}, "[curation]")
+    batch = section.get("batch", {})
+    if not isinstance(batch, dict):
+        raise ValueError("[curation.batch] must be a TOML table")
+    _reject_unknown_keys(
+        batch, {"trigger_candidates", "target_batch_candidates", "max_wait_seconds"},
+        "[curation.batch]",
+    )
+    defaults = CurationBatchConfig(memory_root=root)
+    trigger = _positive_integer(batch, "trigger_candidates", defaults.trigger_candidates, "[curation.batch]")
+    target = _positive_integer(batch, "target_batch_candidates", defaults.target_batch_candidates, "[curation.batch]")
+    wait = _positive_integer(batch, "max_wait_seconds", defaults.max_wait_seconds, "[curation.batch]")
+    if target < trigger:
+        raise ValueError("[curation.batch] requires target_batch_candidates >= trigger_candidates")
+    return CurationBatchConfig(root, trigger, target, wait)
+
+
+def load_curation_token_limits(memory_root: Path | None = None) -> CurationTokenLimits:
+    root = _active_memory_root(memory_root)
+    data = _load_raw_config(memory_root)
+    if not root.is_dir():
+        raise FileNotFoundError(f"RightMemory memory root does not exist: {root}")
+    _reject_unknown_keys(data, _top_level_keys(), "top-level")
+    section = data.get("curation", {})
+    if not isinstance(section, dict):
+        raise ValueError("[curation] must be a TOML table")
+    _reject_unknown_keys(section, {"batch", "token_limits"}, "[curation]")
+    limits = section.get("token_limits", {})
+    if not isinstance(limits, dict):
+        raise ValueError("[curation.token_limits] must be a TOML table")
+    _reject_unknown_keys(limits, {"memory", "guidance", "skills"}, "[curation.token_limits]")
+    defaults = CurationTokenLimits()
+    return CurationTokenLimits(**{
+        domain: _positive_integer(limits, domain, defaults.for_domain(domain), "[curation.token_limits]")
+        for domain in ("memory", "guidance", "skills")
+    })
+
+
 def _load_raw_config(memory_root: Path | None = None) -> dict[str, object]:
     config_path = _active_config_path(memory_root)
     if config_path.exists():
@@ -386,7 +391,7 @@ def _reject_unknown_keys(data: dict[str, object], allowed: set[str], context: st
 
 
 def _top_level_keys() -> set[str]:
-    return {*ROLES, "agent_cli", "debug", "sync"}
+    return {*RUNTIME_ROLES, "agent_cli", "debug", "sync", "curation"}
 
 
 def _role_section(data: dict[str, object], role: str) -> dict[str, object]:
@@ -405,15 +410,27 @@ def _allowed_role_keys(role: str) -> set[str]:
         allowed.add("watch")
     if role == "pruner":
         allowed.update({"generation_commits", "revival_grace_checkpoints"})
-    if role == "update":
-        allowed.add("async")
     if role == "retrieve":
-        allowed.update({"max_output_chars", "backend", "embedding"})
+        allowed.update({"max_output_chars", "backend", "embedding", "filter"})
     return allowed
 
 
 def _has_executor_config(section: dict[str, object]) -> bool:
     return "model" in section or "agent_cli" in section
+
+
+def _retrieve_filter_config(value: object) -> AgentCliConfig:
+    context = "[retrieve.filter]"
+    if not isinstance(value, dict):
+        raise ValueError(f"{context} must be a TOML table")
+    _reject_unknown_keys(value, {"model", "reasoning_effort"}, context)
+    model = value.get("model", "gpt-6-luna")
+    effort = value.get("reasoning_effort", "low")
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError(f"{context}.model must be a non-empty string")
+    if not isinstance(effort, str) or effort.strip() not in CODEX_REASONING_EFFORTS:
+        raise ValueError(f"{context}.reasoning_effort must be one of: {', '.join(sorted(CODEX_REASONING_EFFORTS))}")
+    return AgentCliConfig(provider="codex", model=model.strip(), reasoning_effort=effort.strip())
 
 
 def _embedding_config(value: object) -> EmbeddingRetrieveConfig:
@@ -615,7 +632,7 @@ def _sync_config(section: object, *, memory_root: Path) -> SyncConfig:
 
 def _role(value: str) -> str:
     role = value.strip().lower()
-    if role not in ROLES:
-        joined = ", ".join(sorted(ROLES))
+    if role not in RUNTIME_ROLES:
+        joined = ", ".join(sorted(RUNTIME_ROLES))
         raise ValueError(f"role must be one of: {joined}")
     return role

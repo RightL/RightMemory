@@ -40,23 +40,25 @@ For a named profile, use `"args": ["--profile", "my-project", "mcp"]`.
 
 ## Ordinary-agent tools
 
-The server exposes exactly three tools:
+`rightmemory_retrieve` retrieves context that could materially affect the work, including relevant pending evidence and complete skills. `rightmemory_submit` records useful evidence once for Memory, guidance, and skills. The submitting agent does not need to choose its final lesson or destination.
 
-- `rightmemory_retrieve` retrieves cross-session context when it could materially affect the current work.
-- `rightmemory_submit_update` submits durable Memory and explicitly requested agent-guidance evidence to the asynchronous Update queue. Pursuit is read-only context, not an Update destination.
-- `rightmemory_capture_guidance` captures plausible reusable agent-behavior evidence, including explicit and implicit user redirections.
+These are the two tools exposed by ordinary `rightmemory mcp`. Curation runs through the configured worker; inspection, maintenance, recovery, and withdrawal use the CLI.
 
-The tool and parameter descriptions contain the complete automatic ordinary-agent contract. An MCP client should not also load the RightMemory orchestrator skill; that skill remains the CLI transport for clients without MCP support.
+Tool and parameter descriptions carry the ordinary-agent contract. An internal MCP client need not load the command-backed daily skill as well; native assistant MCP keeps the shared `rightmemory-assistant` skill for delegation.
 
-Successful writes return no model-visible content. A write result contains text only when the agent must act, such as when evidence was saved but the Update worker could not start, or when queued work requires manual recovery. Update submission never reports synchronous semantic acceptance: the updater reconciles submitted evidence later and may change Memory, Agent Corrections, both, or neither.
+Capture favors useful evidence before demanding a settled general rule. Preserve scope and uncertainty, and capture distinct later occurrences when they add evidence. Pending candidates participate in relevant retrieval. At parent publication, the program records processing for all three domains and removes the fully processed raw sources. Useful cases or experiences remain where the curators retained them.
 
-Guidance capture favors recall. A signal need not already be a fully settled general rule, and independent later occurrences of a similar pattern may be captured again. Capture does not replace applying the user's direction to the current work.
+Configured submission wakes the curation worker. Successful ordinary submission returns empty success without candidate identifiers or routine curation state. Retrieval returns relevant context and actionable warnings, without routine curation notices. Failures and partial success that require attention remain visible. Acceptance of a submission confirms capture; publication can be inspected through the CLI.
+
+Native assistant MCP also exposes `rightmemory_begin_curation` and `rightmemory_complete_curation` for the parent task. Update selects all three domains. Maintain can select all three or a single domain. Use `rightmemory_begin_curation_worker` to prepare each selected domain in the shared worktree. Record its result with `rightmemory_complete_curation_worker`, using the task ID, domain, and attempt returned by preparation. The parent reviews the combined result, commits any changes, and calls `rightmemory_complete_curation` to publish it.
+
+`rightmemory_curation_status` reports readiness and existing tasks, and `rightmemory_withdraw_candidate` withdraws pending evidence. `rightmemory_count_curation_tokens` takes a domain and an optional task ID to measure retained text against the active root's maintenance limit. Updates have no token cap. Responses retain readiness and active-task notices for native delegation. After interruption, inspect the same task and retry its completion. An `effects_pending` notice requires completion recovery without another model turn. Configured execution uses the CLI's `rightmemory curate run` for the parent task and `rightmemory curate worker-run` for a domain contribution.
 
 ## Scope
 
-The MCP adapter calls the same runtime, async Update store, and guidance capture implementation as the CLI. The CLI remains available for human inspection, explicit maintenance, queue status, retry, undo, and clients that cannot use MCP.
+The adapters use the same candidate store, domain cores, and curation lifecycle as the CLI. The CLI remains available for inspection, maintenance, task recovery, withdrawal, worker controls, and clients without MCP.
 
-Ordinary MCP work does not create, rename, reorganize, focus, or remove Pursuits. Explicit map requests use the human editor or the independent `maintain-pursuit-map` skill; no additional MCP map-write tools are provided.
+Ordinary curation leaves the user's Pursuit map unchanged. Explicit map requests use the human editor or `maintain-pursuit-map`; no additional MCP map-write tools are provided.
 
 This command currently serves stdio only. RightMemory does not expose a Streamable HTTP MCP endpoint.
 

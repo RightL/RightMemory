@@ -7,12 +7,113 @@ from rightmemory.isolated_write import (
     IsolatedWriteSupervisor,
     MainMemoryDirtyError,
 )
-from rightmemory.update_queue import UpdateCandidate
-from rightmemory.update_record import UpdateRecord, UpdateRecordStore
+from rightmemory.semantic_operation import SemanticOperationStore
 from tests.isolated_write_test_base import IsolatedWriteTestBase
 
 
 class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
+    def _set_token_limits(self, limit):
+        (self.root / ".git/info").mkdir(parents=True, exist_ok=True)
+        with (self.root / ".git/info/exclude").open("a", encoding="utf-8") as stream:
+            stream.write("\n/rightmemory.toml\n")
+        (self.root / "rightmemory.toml").write_text(
+            f"[curation.token_limits]\nmemory = {limit}\nguidance = {limit}\nskills = {limit}\n",
+            encoding="utf-8",
+        )
+
+    def _seed_over_budget_domains(self):
+        cases = (
+            ("update", "MEMORY.md", "# Memory\n\n- `retained` {} → []\n"),
+            ("guidance-curator", "learning/guidance/working.md", "# Working guidance\n\n{}\n"),
+            ("skills-curator", "learning/skills/review/SKILL.md", "# Review\n\n{}\n"),
+        )
+        for _role, relative, template in cases:
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(template.format("retained context " * 100), encoding="utf-8")
+        self._git("add", "MEMORY.md", "learning")
+        self._git("commit", "-m", "seed oversized domains")
+        return cases
+
+    def test_direct_curator_updates_can_exceed_maintenance_budgets(self):
+        cases = self._seed_over_budget_domains()
+        self._set_token_limits(1)
+        for role, relative, template in cases:
+            with self.subTest(role=role):
+                content = template.format("additional retained context " * 100)
+
+                def callback(worktree: Path) -> None:
+                    (worktree / relative).write_text(content, encoding="utf-8")
+                    self._git("add", relative, cwd=worktree)
+                    self._git("commit", "-m", "retain useful update", cwd=worktree)
+
+                result = IsolatedWriteSupervisor(self.root, role).run(callback)
+                self.assertEqual(result.changed_paths, (relative,))
+                self.assertEqual((self.root / relative).read_text(encoding="utf-8"), content)
+                self._assert_isolated_cleanup()
+
+    def test_direct_no_change_ignores_maintenance_budgets(self):
+        cases = self._seed_over_budget_domains()
+        self._set_token_limits(1)
+        head = self._git("rev-parse", "HEAD")
+        for role, _relative, _template in cases:
+            with self.subTest(role=role):
+                operation_id = role + "-uncapped-no-change"
+                result = IsolatedWriteSupervisor(self.root, role).run(
+                    lambda _worktree: "unchanged", operation_id=operation_id,
+                )
+                self.assertEqual(result.commits_landed, 0)
+                self.assertEqual(self._git("rev-parse", "HEAD"), head)
+                self.assertEqual(SemanticOperationStore(self.root).read(operation_id).phase, "no_change")
+                self._assert_isolated_cleanup()
+
+    def test_prepared_update_recovers_after_maintenance_limit_is_lowered(self):
+        cases = self._seed_over_budget_domains()
+        for role, relative, template in cases:
+            with self.subTest(role=role):
+                self._set_token_limits(10000)
+                supervisor = IsolatedWriteSupervisor(self.root, role)
+                operation_id = role + "-uncapped-recovery"
+                content = template.format("additional retained context " * 100)
+
+                def callback(worktree: Path) -> str:
+                    (worktree / relative).write_text(content, encoding="utf-8")
+                    self._git("add", relative, cwd=worktree)
+                    self._git("commit", "-m", "retain useful update", cwd=worktree)
+                    return "updated"
+
+                with patch.object(supervisor, "_land_operation_commit", side_effect=OSError("interrupted")):
+                    with self.assertRaises(OSError):
+                        supervisor.run(callback, operation_id=operation_id)
+                self.assertEqual(SemanticOperationStore(self.root).read(operation_id).phase, "prepared")
+                self._set_token_limits(1)
+                result = supervisor.run(
+                    lambda _worktree: self.fail("prepared recovery reran the worker"),
+                    operation_id=operation_id,
+                )
+                self.assertEqual(result.commits_landed, 1)
+                self.assertEqual((self.root / relative).read_text(encoding="utf-8"), content)
+                self.assertEqual(SemanticOperationStore(self.root).read(operation_id).phase, "committed")
+                self._assert_isolated_cleanup()
+
+    def test_prepared_no_change_recovers_after_maintenance_limit_is_lowered(self):
+        cases = self._seed_over_budget_domains()
+        head = self._git("rev-parse", "HEAD")
+        for role, _relative, _template in cases:
+            with self.subTest(role=role):
+                self._set_token_limits(10000)
+                supervisor = IsolatedWriteSupervisor(self.root, role)
+                operation_id = role + "-uncapped-no-change-recovery"
+                with patch.object(SemanticOperationStore, "complete_no_change", side_effect=OSError("interrupted")):
+                    with self.assertRaises(OSError):
+                        supervisor.run(lambda _worktree: "unchanged", operation_id=operation_id)
+                self.assertEqual(SemanticOperationStore(self.root).read(operation_id).phase, "prepared")
+                self._set_token_limits(1)
+                supervisor.recover_prepared()
+                self.assertEqual(self._git("rev-parse", "HEAD"), head)
+                self.assertEqual(SemanticOperationStore(self.root).read(operation_id).phase, "no_change")
+                self._assert_isolated_cleanup()
+
     def test_tree_validation_checks_every_changed_path(self):
         for name in ("MEMORY_safe.md", "MEMORY_unsafe.md"):
             (self.root / name).write_text("content\n", encoding="utf-8")
@@ -26,28 +127,26 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
                 {"MEMORY_safe.md", "MEMORY_unsafe.md"},
             )
 
-    def test_update_model_cannot_author_a_candidate_record(self):
-        candidate = UpdateCandidate(
-            uid="a" * 32,
-            session_id="agent-session",
-            display_id=1,
-            message="runtime-owned evidence",
-            submitted_at="2026-07-27T12:00:00+00:00",
-        )
-        record = UpdateRecord.from_candidates((candidate,))
+    def test_writers_cannot_author_program_owned_learning_state(self):
+        for role in ("update", "guidance-curator", "skills-curator", "sync-reconciler"):
+            for relative in (
+                "learning/candidates/" + "a" * 64 + ".json",
+                "learning/processed/memory/" + "a" * 64 + ".json",
+                "learning/claims/memory.json",
+                "learning/withdrawn/" + "a" * 64 + ".json",
+            ):
+                with self.subTest(role=role, path=relative):
+                    def callback(worktree: Path) -> str:
+                        path = worktree / relative
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text("{}\n", encoding="utf-8")
+                        self._git("add", "-f", relative, cwd=worktree)
+                        self._git("commit", "-m", "model-authored program state", cwd=worktree)
+                        return "updated"
 
-        def callback(worktree: Path) -> str:
-            path = UpdateRecordStore(worktree).write(record)
-            self._git("add", "-f", path.relative_to(worktree).as_posix(), cwd=worktree)
-            self._git("commit", "-m", "update: model-authored record", cwd=worktree)
-            return "updated"
-
-        with self.assertRaisesRegex(RuntimeError, "non-memory paths"):
-            IsolatedWriteSupervisor(self.root, "update").run(
-                callback,
-                operation_id=record.operation_id,
-                operation_input={"message": candidate.message},
-            )
+                    with self.assertRaisesRegex(RuntimeError, "non-memory paths"):
+                        IsolatedWriteSupervisor(self.root, role).run(callback)
+                    self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
 
     def test_non_memory_temp_commit_does_not_land(self):
         def callback(worktree: Path) -> None:
@@ -299,12 +398,11 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
         def callback(worktree: Path) -> None:
             self._append_memory(
                 worktree,
-                "\n## Detail {F#detail}\n\n## Notes {M#notes}\n\n## Review {S#review}\n",
+                "\n## Detail {F#detail}\n\n## Notes {M#notes}\n",
             )
             (worktree / "MEMORY_detail.md").write_text("# Detail fact {#detail-fact}\n", encoding="utf-8")
             (worktree / "MEMORY_notes.md").write_text("Free-form evidence.\n", encoding="utf-8")
-            (worktree / "MEMORY_SKILL_review.md").write_text("Review the evidence.\n", encoding="utf-8")
-            self._git("add", "MEMORY.md", "MEMORY_detail.md", "MEMORY_notes.md", "MEMORY_SKILL_review.md", cwd=worktree)
+            self._git("add", "MEMORY.md", "MEMORY_detail.md", "MEMORY_notes.md", cwd=worktree)
             self._git("commit", "-m", "update: add durable memory", cwd=worktree)
 
         result = IsolatedWriteSupervisor(self.root, "update").run(callback)
@@ -312,7 +410,7 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
         self.assertEqual(result.commits_landed, 1)
         self.assertEqual(
             set(result.changed_paths),
-            {"MEMORY.md", "MEMORY_detail.md", "MEMORY_notes.md", "MEMORY_SKILL_review.md"},
+            {"MEMORY.md", "MEMORY_detail.md", "MEMORY_notes.md"},
         )
         self.assertEqual(self._git("status", "--short"), "")
         self._assert_isolated_cleanup()
@@ -343,20 +441,20 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
         with self.assertRaisesRegex(RuntimeError, "non-memory paths: PURSUITS\\.md"):
             IsolatedWriteSupervisor(self.root, "pruner").run(callback)
 
-    def test_pruner_rejects_fixed_correction_collection_write(self):
+    def test_memory_writers_reject_fixed_correction_collection_write(self):
         def callback(worktree: Path) -> None:
             path = worktree / "MEMORY_agent-corrections-writing.md"
             path.write_text("# Curated writing corrections\n", encoding="utf-8")
             self._git("add", path.name, cwd=worktree)
             self._git("commit", "-m", "pruner: invalid correction curation", cwd=worktree)
 
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "non-memory paths: MEMORY_agent-corrections-writing\\.md",
-        ):
-            IsolatedWriteSupervisor(self.root, "pruner").run(callback)
+        for role in ("pruner", "update"):
+            with self.subTest(role=role), self.assertRaisesRegex(
+                RuntimeError, "non-memory paths: MEMORY_agent-corrections-writing\\.md",
+            ):
+                IsolatedWriteSupervisor(self.root, role).run(callback)
 
-    def test_update_lands_fixed_agent_correction_collection_write(self):
+    def test_guidance_curator_lands_fixed_agent_correction_collection_write(self):
         self._add_fixed_agent_correction_collections()
 
         def callback(worktree: Path) -> str:
@@ -370,13 +468,31 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "update: curate expression correction", cwd=worktree)
             return "updated"
 
-        result = IsolatedWriteSupervisor(self.root, "update").run(callback)
+        result = IsolatedWriteSupervisor(self.root, "guidance-curator").run(callback)
 
         self.assertEqual(result.changed_paths, ("MEMORY_agent-corrections-writing.md",))
         self.assertIn(
             "Keep the concrete contrast",
             (self.root / "MEMORY_agent-corrections-writing.md").read_text(encoding="utf-8"),
         )
+
+    def test_existing_legacy_skill_body_belongs_to_skills_curator(self):
+        self._append_memory(self.root, "\n## Review {S#review}\n")
+        (self.root / "MEMORY_SKILL_review.md").write_text("Review the source.\n", encoding="utf-8")
+        self._git("add", "MEMORY.md", "MEMORY_SKILL_review.md")
+        self._git("commit", "-m", "seed existing legacy skill")
+
+        def callback(worktree: Path) -> str:
+            (worktree / "MEMORY_SKILL_review.md").write_text("Review the source and verify the result.\n", encoding="utf-8")
+            self._git("add", "MEMORY_SKILL_review.md", cwd=worktree)
+            self._git("commit", "-m", "improve existing skill", cwd=worktree)
+            return "updated"
+
+        for role in ("update", "pruner"):
+            with self.subTest(role=role), self.assertRaisesRegex(RuntimeError, "non-memory paths"):
+                IsolatedWriteSupervisor(self.root, role).run(callback)
+        result = IsolatedWriteSupervisor(self.root, "skills-curator").run(callback)
+        self.assertEqual(result.changed_paths, ("MEMORY_SKILL_review.md",))
 
     def test_sync_reconciler_lands_fixed_agent_correction_collection_write(self):
         self._add_fixed_agent_correction_collections()

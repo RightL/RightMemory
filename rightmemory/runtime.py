@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import shutil
 import sys
+import time
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
@@ -16,20 +18,20 @@ from typing import Any
 
 from .agent_cli import CliAgentExecutor, NO_SESSION_RIGHTMEMORY_SESSION_ID
 from .codex_sdk import CodexSdkRunner
-from .async_update import AsyncUpdateStore
 from .automatic_effects import (
+    advance_effect_watermark as _advance_effect_watermark,
+    apply_memory_operation_effect,
     forget_memory_change_pressure_operation,
     memory_change_pressure_points,
-    record_memory_change_pressure_once,
 )
-from .config import PrunerConfig, RuntimeConfig, load_config
+from .config import CURATION_PARENT_ROLE, CURATOR_ROLES, PrunerConfig, RuntimeConfig, load_config
 from .debug import DebugTrace
 from .isolated_write import IsolatedWriteResult, IsolatedWriteSupervisor, MainMemoryDirtyError
+from .learning import DOMAIN_ROLES
 from .prompt import build_instructions
 from .prune import build_pruner_message, prune_due_status
 from .provider_sessions import ProviderSessionStore
 from .provider_threads import ProviderThreadStore
-from .recent_submitted import RecentSubmittedMemoryEntry, collect_recent_submitted_memory
 from .retrieve_context import (
     RetrieveContextStore,
     build_retrieve_request_text,
@@ -37,7 +39,6 @@ from .retrieve_context import (
     format_current_material_block,
     format_memory_diff_block,
     format_query_block,
-    format_recent_submitted_context_block,
     format_updated_material_block,
     load_daily_snapshot,
     memory_diff_since,
@@ -52,7 +53,6 @@ from .retrieve_selection import (
 from .session import (
     MemoryWriteLock,
     MessageSessionStore,
-    UpdateExecutionLock,
     _ensure_durable_directory,
     _ensure_runtime_gitignore,
     _fsync_directory,
@@ -74,11 +74,9 @@ from .sync import (
     schedule_deferred_sync,
 )
 from .tools import MemoryTools
-from .update_queue import UpdateCandidate, UpdateQueueStore
-from .update_record import UpdateRecord, UpdateRecordStore
 
 
-AUTOMATIC_WRITE_ROLES = {"insight", "pruner", "update"}
+AUTOMATIC_WRITE_ROLES = {"insight", "pruner", "update"} | CURATOR_ROLES
 CYCLE_ROLES = {"insight"}
 HISTORY_READ_ROLES = {"historian", "pruner"}
 SYNC_TOOL_ROLES = {"sync-reconciler"}
@@ -114,8 +112,6 @@ class PreparedRetrieveTurn:
     query: str
     context_parts: tuple[str, ...]
     prefix_context: str | None
-    recent_submitted_entries: list[RecentSubmittedMemoryEntry]
-    visible_recent_candidates: dict[str, str]
     memory_commit: str | None
     model_history_json: bytes | None
 
@@ -149,12 +145,20 @@ class RightMemoryRuntime:
         config: RuntimeConfig,
         *,
         codex_runner: CodexSdkRunner | None = None,
+        curation_config_root: Path | None = None,
+        curation_mode: str | None = None,
+        curation_task_id: str | None = None,
     ):
         if config.runtime_mode not in {"standalone", "cli-agent"}:
             raise RuntimeError(f"unsupported runtime mode: {config.runtime_mode}")
         self.config = config
+        self._curation_config_root = curation_config_root or config.state_root
+        self._curation_mode = curation_mode
+        self._curation_task_id = curation_task_id
         if config.retrieve_backend not in {"agent", "embedding"}:
             raise ValueError(f"unsupported retrieval backend: {config.retrieve_backend}")
+        if config.retrieve_filter is not None and config.retrieve_backend != "embedding":
+            raise ValueError("retrieval filtering requires the embedding backend")
         self._embedding_retriever = None
         if config.retrieve_backend == "embedding":
             if config.role != "retrieve" or config.embedding is None:
@@ -173,7 +177,7 @@ class RightMemoryRuntime:
         self._sync_manager: SyncManager | None = None
         self._retrieve_sync_result: SyncResult | None = None
         self._last_write_result: IsolatedWriteResult | None = None
-        uses_codex_sdk = (
+        uses_codex_sdk = config.retrieve_filter is not None or (
             self._embedding_retriever is None
             and config.runtime_mode == "cli-agent"
             and config.agent_cli is not None
@@ -181,6 +185,13 @@ class RightMemoryRuntime:
         )
         self._codex_runner = codex_runner or (CodexSdkRunner() if uses_codex_sdk else None)
         self._owns_codex_runner = codex_runner is None and self._codex_runner is not None
+        self._retrieval_filter = None
+        if config.retrieve_filter is not None:
+            from .retrieval_filter import RetrievalFilter
+
+            self._retrieval_filter = RetrievalFilter(
+                config.retrieve_filter, self._codex_runner, trace_event=self._trace,
+            )
         self.agent = (
             None if self._embedding_retriever is not None
             else self._build_cli_agent() if config.runtime_mode == "cli-agent" else self._build_agent()
@@ -189,20 +200,18 @@ class RightMemoryRuntime:
     @_complete_retrieve_sync
     def run_turn(self, message: str, *, operation_id: str | None = None) -> str:
         if self.config.role in AUTOMATIC_WRITE_ROLES:
-            with self._update_execution_lock():
-                self._last_write_result = None
-                turn_kwargs: dict[str, object] = {"allow_internal_session": True}
-                if operation_id is not None:
-                    turn_kwargs["operation_id"] = operation_id
-                output = self._run_session_turn_unlocked(
-                    NO_SESSION_RIGHTMEMORY_SESSION_ID,
-                    message,
-                    **turn_kwargs,
-                )
-                return output
-        with self._update_execution_lock():
             self._last_write_result = None
-            return self._run_turn_unlocked(message)
+            turn_kwargs: dict[str, object] = {"allow_internal_session": True}
+            if operation_id is not None:
+                turn_kwargs["operation_id"] = operation_id
+            output = self._run_session_turn_unlocked(
+                NO_SESSION_RIGHTMEMORY_SESSION_ID,
+                message,
+                **turn_kwargs,
+            )
+            return output
+        self._last_write_result = None
+        return self._run_turn_unlocked(message)
 
     @_complete_retrieve_sync
     def run_chat_turn(
@@ -220,9 +229,8 @@ class RightMemoryRuntime:
             return self.run_session_turn(session_id, message)
         if self._should_isolate_write_turn():
             return self.run_turn(message, operation_id=operation_id)
-        with self._update_execution_lock():
-            self._last_write_result = None
-            return self._run_cli_process_turn_unlocked(message)
+        self._last_write_result = None
+        return self._run_cli_process_turn_unlocked(message)
 
     def _run_turn_unlocked(self, message: str) -> str:
         if not message.strip():
@@ -292,19 +300,15 @@ class RightMemoryRuntime:
         on_started: Callable[[], None] | None = None,
         include_returned: bool = False,
         operation_id: str | None = None,
-        update_candidates: tuple[UpdateCandidate, ...] | None = None,
     ) -> str:
-        with self._update_execution_lock():
-            self._last_write_result = None
-            turn_kwargs: dict[str, object] = {
-                "on_started": on_started,
-                "include_returned": include_returned,
-            }
-            if operation_id is not None:
-                turn_kwargs["operation_id"] = operation_id
-            if update_candidates is not None:
-                turn_kwargs["update_candidates"] = update_candidates
-            return self._run_session_turn_unlocked(session_id, message, **turn_kwargs)
+        self._last_write_result = None
+        turn_kwargs: dict[str, object] = {
+            "on_started": on_started,
+            "include_returned": include_returned,
+        }
+        if operation_id is not None:
+            turn_kwargs["operation_id"] = operation_id
+        return self._run_session_turn_unlocked(session_id, message, **turn_kwargs)
 
     def prepare_session_turn_external(
         self,
@@ -313,23 +317,20 @@ class RightMemoryRuntime:
         *,
         operation_id: str,
         external_finalizer: str,
-        update_candidates: tuple[UpdateCandidate, ...] | None = None,
     ) -> IsolatedWriteResult:
         """Prepare an isolated semantic turn without landing it in the active root."""
         if not self._should_isolate_write_turn():
             raise RuntimeError("external finalization requires an isolated automatic-write role")
-        with self._update_execution_lock():
-            self._last_write_result = None
-            self._run_session_turn_isolated(
-                session_id,
-                message,
-                operation_id=operation_id,
-                external_finalizer=external_finalizer,
-                update_candidates=update_candidates,
-            )
-            if self._last_write_result is None or not self._last_write_result.prepared:
-                raise RuntimeError("external semantic turn did not produce a prepared result")
-            return self._last_write_result
+        self._last_write_result = None
+        self._run_session_turn_isolated(
+            session_id,
+            message,
+            operation_id=operation_id,
+            external_finalizer=external_finalizer,
+        )
+        if self._last_write_result is None or not self._last_write_result.prepared:
+            raise RuntimeError("external semantic turn did not produce a prepared result")
+        return self._last_write_result
 
     def complete_session_turn_external(
         self,
@@ -340,26 +341,25 @@ class RightMemoryRuntime:
         landed_commit: str,
     ) -> str:
         """Confirm external publication, then apply local operation effects."""
-        with self._update_execution_lock():
-            supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
-            result = supervisor.complete_external(
-                operation_id,
-                external_finalizer=external_finalizer,
-                landed_commit=landed_commit,
-            )
-            self._last_write_result = result
-            state = _IsolatedStateOverlay(
-                self.config.state_root,
-                self.config.role,
-                session_id,
-                operation_id=operation_id,
-                seed_provider_session=self.config.runtime_mode != "cli-agent",
-            )
-            with self.sessions.locked(session_id):
-                self._run_operation_effects(operation_id, state, effect_names={STATE_EFFECT})
-            self._run_operation_effects(operation_id, state, exclude_effects={STATE_EFFECT})
-            self._retry_pending_operation_effects(exclude=operation_id)
-            return str(result.output)
+        supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
+        result = supervisor.complete_external(
+            operation_id,
+            external_finalizer=external_finalizer,
+            landed_commit=landed_commit,
+        )
+        self._last_write_result = result
+        state = _IsolatedStateOverlay(
+            self.config.state_root,
+            self.config.role,
+            session_id,
+            operation_id=operation_id,
+            seed_provider_session=self.config.runtime_mode != "cli-agent",
+        )
+        with self.sessions.locked(session_id):
+            self._run_operation_effects(operation_id, state, effect_names={STATE_EFFECT})
+        self._run_operation_effects(operation_id, state, exclude_effects={STATE_EFFECT})
+        self._retry_pending_operation_effects(exclude=operation_id)
+        return str(result.output)
 
     def restart_session_turn_external(
         self,
@@ -370,26 +370,25 @@ class RightMemoryRuntime:
         reason: str,
     ) -> None:
         """Reset a prepared turn after its semantic base loses the Git fence."""
-        with self._update_execution_lock():
-            supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
-            supervisor.restart_external(
-                operation_id,
-                external_finalizer=external_finalizer,
-                reason=reason,
-            )
-            store = SemanticOperationStore(self.config.memory_root)
-            store.clear_effect_state(operation_id, PUBLISH_EFFECT)
-            state = _IsolatedStateOverlay(
-                self.config.state_root,
-                self.config.role,
-                session_id,
-                operation_id=operation_id,
-                seed_provider_session=self.config.runtime_mode != "cli-agent",
-            )
-            try:
-                state.archive_failed_provider_session()
-            finally:
-                state.cleanup()
+        supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
+        supervisor.restart_external(
+            operation_id,
+            external_finalizer=external_finalizer,
+            reason=reason,
+        )
+        store = SemanticOperationStore(self.config.memory_root)
+        store.clear_effect_state(operation_id, PUBLISH_EFFECT)
+        state = _IsolatedStateOverlay(
+            self.config.state_root,
+            self.config.role,
+            session_id,
+            operation_id=operation_id,
+            seed_provider_session=self.config.runtime_mode != "cli-agent",
+        )
+        try:
+            state.archive_failed_provider_session()
+        finally:
+            state.cleanup()
 
     def supersede_session_turn_external(
         self,
@@ -400,26 +399,25 @@ class RightMemoryRuntime:
         landed_commit: str,
     ) -> None:
         """Discard local prepared effects after another lease owner publishes."""
-        with self._update_execution_lock():
-            supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
-            supervisor.supersede_external(
-                operation_id,
-                external_finalizer=external_finalizer,
-                landed_commit=landed_commit,
-            )
-            store = SemanticOperationStore(self.config.memory_root)
-            store.clear_effect_state(operation_id, PUBLISH_EFFECT)
-            state = _IsolatedStateOverlay(
-                self.config.state_root,
-                self.config.role,
-                session_id,
-                operation_id=operation_id,
-                seed_provider_session=self.config.runtime_mode != "cli-agent",
-            )
-            try:
-                state.archive_failed_provider_session()
-            finally:
-                state.cleanup()
+        supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
+        supervisor.supersede_external(
+            operation_id,
+            external_finalizer=external_finalizer,
+            landed_commit=landed_commit,
+        )
+        store = SemanticOperationStore(self.config.memory_root)
+        store.clear_effect_state(operation_id, PUBLISH_EFFECT)
+        state = _IsolatedStateOverlay(
+            self.config.state_root,
+            self.config.role,
+            session_id,
+            operation_id=operation_id,
+            seed_provider_session=self.config.runtime_mode != "cli-agent",
+        )
+        try:
+            state.archive_failed_provider_session()
+        finally:
+            state.cleanup()
 
     def supersede_running_session_turn(
         self,
@@ -429,26 +427,25 @@ class RightMemoryRuntime:
         landed_commit: str,
     ) -> None:
         """Discard abandoned local execution after its Git batch became terminal."""
-        with self._update_execution_lock():
-            supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
-            supervisor.supersede_running(
-                operation_id,
-                landed_commit=landed_commit,
-                reason="superseded by a terminal synchronized queue transaction",
-            )
-            store = SemanticOperationStore(self.config.memory_root)
-            store.clear_effect_state(operation_id, PUBLISH_EFFECT)
-            state = _IsolatedStateOverlay(
-                self.config.state_root,
-                self.config.role,
-                session_id,
-                operation_id=operation_id,
-                seed_provider_session=self.config.runtime_mode != "cli-agent",
-            )
-            try:
-                state.archive_failed_provider_session()
-            finally:
-                state.cleanup()
+        supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
+        supervisor.supersede_running(
+            operation_id,
+            landed_commit=landed_commit,
+            reason="superseded by a terminal synchronized queue transaction",
+        )
+        store = SemanticOperationStore(self.config.memory_root)
+        store.clear_effect_state(operation_id, PUBLISH_EFFECT)
+        state = _IsolatedStateOverlay(
+            self.config.state_root,
+            self.config.role,
+            session_id,
+            operation_id=operation_id,
+            seed_provider_session=self.config.runtime_mode != "cli-agent",
+        )
+        try:
+            state.archive_failed_provider_session()
+        finally:
+            state.cleanup()
 
     def _run_session_turn_unlocked(
         self,
@@ -459,7 +456,6 @@ class RightMemoryRuntime:
         allow_internal_session: bool = False,
         include_returned: bool = False,
         operation_id: str | None = None,
-        update_candidates: tuple[UpdateCandidate, ...] | None = None,
     ) -> str:
         if not message.strip():
             raise ValueError("message must not be empty")
@@ -490,8 +486,6 @@ class RightMemoryRuntime:
                 operation_kwargs: dict[str, object] = {}
                 if operation_id is not None:
                     operation_kwargs["operation_id"] = operation_id
-                if update_candidates is not None:
-                    operation_kwargs["update_candidates"] = update_candidates
                 if on_started is None:
                     isolated_callback = lambda: self._run_session_turn_isolated(
                         session_id,
@@ -597,28 +591,53 @@ class RightMemoryRuntime:
             self._pull_file_views_for_retrieve()
             if on_started is not None:
                 on_started()
-            try:
-                result = self._embedding_retriever.retrieve(message)
-            except EmbeddingServiceError:
-                if self.config.agent_cli is None and self.config.model_id is None:
-                    raise
-                logging.getLogger(__name__).warning(
-                    "Embedding service failed; using the configured agent retriever for this query"
-                )
-                self._trace("embedding_retrieval_fallback", backend="agent")
-                return self._run_retrieve_fallback(session_id, message, include_returned=include_returned)
+            for attempt in range(2):
+                try:
+                    retrieval_started = time.perf_counter()
+                    result = self._embedding_retriever.retrieve(message)
+                except EmbeddingServiceError:
+                    if self.config.agent_cli is None and self.config.model_id is None:
+                        raise
+                    logging.getLogger(__name__).warning(
+                        "Embedding service failed; using the configured agent retriever for this query"
+                    )
+                    self._trace("embedding_retrieval_fallback", backend="agent")
+                    return self._run_retrieve_fallback(session_id, message, include_returned=include_returned)
+                self._trace("embedding_retrieval_finished", result_count=len(result.entries),
+                            duration_ms=(time.perf_counter() - retrieval_started) * 1000,
+                            output_chars=len(result.text))
+                output = result.text
+                if self._retrieval_filter is not None and result.entries:
+                    filter_started = time.perf_counter()
+                    output = self._retrieval_filter.run(message, result.text)
+                    if len(output) > self.config.retrieve_max_output_chars:
+                        raise RetrieveSelectionError("Filtered retrieval exceeds the configured output limit")
+                    self._trace("retrieval_filter_finished", model=self.config.retrieve_filter.model,
+                                reasoning_effort=self.config.retrieve_filter.reasoning_effort,
+                                duration_ms=(time.perf_counter() - filter_started) * 1000,
+                                input_chars=len(result.text), output_chars=len(output))
+                with MemoryWriteLock(self.config.memory_root):
+                    if self._retrieval_filter is not None and result.entries:
+                        from .retrieval_index import build_retrieval_corpus
+
+                        if build_retrieval_corpus(self.config.memory_root).fingerprint != result.fingerprint:
+                            self._trace("retrieval_filter_source_changed", attempt=attempt + 1)
+                            continue
+                    memory_commit = current_memory_head(self.config.memory_root)
+                break
+            else:
+                raise RuntimeError("Memory changed during both filtered retrieval attempts; retry the query")
             session.save_json(json.dumps({
                 "session_id": session_id,
-                "memory_commit": current_memory_head(self.config.memory_root),
+                "memory_commit": memory_commit,
                 "source_fingerprint": result.fingerprint,
                 "entries": {entry.key: entry.version for entry in result.entries},
             }, ensure_ascii=False).encode("utf-8"))
-            self._trace("embedding_retrieval_finished", result_count=len(result.entries))
             # Every query already allows previously returned content, including --include-returned calls.
-            return result.text
+            return output
 
     def _run_retrieve_fallback(self, session_id: str, message: str, *, include_returned: bool) -> str:
-        config = replace(self.config, retrieve_backend="agent", embedding=None)
+        config = replace(self.config, retrieve_backend="agent", embedding=None, retrieve_filter=None)
         fallback = RightMemoryRuntime(config, codex_runner=self._codex_runner)
         fallback._active_trace = self._active_trace
         try:
@@ -810,7 +829,6 @@ class RightMemoryRuntime:
         )
         return renderer.render(
             selection,
-            recent_entries=prepared.recent_submitted_entries,
         )
 
     def _retrieve_message_history(self, prepared: PreparedRetrieveTurn) -> list[Any]:
@@ -855,7 +873,6 @@ class RightMemoryRuntime:
         on_started: Callable[[], None] | None = None,
         operation_id: str | None = None,
         external_finalizer: str | None = None,
-        update_candidates: tuple[UpdateCandidate, ...] | None = None,
     ):
         def run_in_operation(worktree: Path, state_root: Path):
             if on_started is None:
@@ -874,7 +891,6 @@ class RightMemoryRuntime:
             {"kind": "semantic-turn", "message": message},
             run_in_operation,
             external_finalizer=external_finalizer,
-            update_candidates=update_candidates,
         )
 
     def _run_prune_turn_isolated(
@@ -904,27 +920,12 @@ class RightMemoryRuntime:
         run_in_operation: Callable[[Path, Path], Any],
         *,
         external_finalizer: str | None = None,
-        update_candidates: tuple[UpdateCandidate, ...] | None = None,
     ):
         clean_operation_id = operation_id or f"{self.config.role}-{uuid.uuid4().hex}"
-        update_record = None
-        if update_candidates is not None:
-            if self.config.role != "update":
-                raise ValueError("retained update candidates require the update role")
-            update_record = UpdateRecord.from_candidates(update_candidates)
-            if update_record.operation_id != clean_operation_id:
-                raise ValueError(
-                    "update operation id does not match its retained candidate batch"
-                )
         operation_input = {
             **operation_input,
             "role": self.config.role,
             "session_id": session_id,
-            **(
-                {"update_record": update_record.to_data()}
-                if update_record is not None
-                else {}
-            ),
         }
         pressure_points = (
             memory_change_pressure_points(self.config.memory_root)
@@ -969,21 +970,6 @@ class RightMemoryRuntime:
                         pressure_points=pressure_points,
                     ),
                     prepare_effects=self._prepare_operation_effects,
-                    prepare_managed_artifacts=(
-                        lambda worktree, base_commit, candidate_commit, changed_paths, output: (
-                            self._prepare_update_artifacts(
-                                clean_operation_id,
-                                update_record,
-                                worktree,
-                                base_commit,
-                                candidate_commit,
-                                changed_paths,
-                                str(output),
-                            )
-                        )
-                    )
-                    if self.config.role == "update"
-                    else None,
                     external_finalizer=external_finalizer,
                 )
                 self._last_write_result = result
@@ -1174,36 +1160,7 @@ class RightMemoryRuntime:
         if effect.name == STATE_EFFECT:
             state.promote_if_current(record.operation_id, outcome.sequence)
             return
-        if effect.name == PRESSURE_EFFECT:
-            insight_points = effect.metadata.get("insight_points")
-            if (
-                not isinstance(insight_points, (int, float))
-                or isinstance(insight_points, bool)
-                or insight_points <= 0
-            ):
-                raise ValueError("memory-pressure effect requires positive point values")
-            record_memory_change_pressure_once(
-                self.config.memory_root,
-                record.operation_id,
-                insight_points=float(insight_points),
-            )
-            return
-        if effect.name == PUBLISH_EFFECT:
-            store = SemanticOperationStore(self.config.memory_root)
-            with store.publish_locked():
-                if not _advance_effect_watermark(
-                    self.config.memory_root,
-                    "file-view-publish",
-                    record.operation_id,
-                    outcome.sequence,
-                ):
-                    return
-                self._publish_file_views_after_write(
-                    raise_on_failure=True,
-                    operation_id=record.operation_id,
-                )
-            return
-        raise ValueError(f"unknown semantic operation effect: {effect.name}")
+        apply_memory_operation_effect(self.config.memory_root, record, effect)
 
     def _retry_pending_operation_effects(self, *, exclude: str) -> None:
         store = SemanticOperationStore(self.config.memory_root)
@@ -1280,7 +1237,11 @@ class RightMemoryRuntime:
             fresh_provider_session=self.config.runtime_mode == "cli-agent",
             sync=replace(self.config.sync, memory_root=worktree, enabled=False),
         )
-        nested = RightMemoryRuntime(nested_config, codex_runner=self._codex_runner)
+        nested = RightMemoryRuntime(
+            nested_config, codex_runner=self._codex_runner,
+            curation_config_root=self._curation_config_root,
+            curation_mode=self._curation_mode,
+        )
         nested._active_trace = self._active_trace
         try:
             if nested.config.runtime_mode == "cli-agent":
@@ -1531,7 +1492,13 @@ class RightMemoryRuntime:
         self._run_sync_reconciler(result)
 
     def _memory_write_lock(self):
-        if self.config.role in {"historian", "retrieve"}:
+        # Curation leases protect the parent and each domain attempt. Distinct
+        # domains can edit their assigned files in the shared candidate concurrently.
+        curation_owns_lease = (
+            self.config.role in {CURATION_PARENT_ROLE, *DOMAIN_ROLES.values()}
+            and self._curation_task_id is not None
+        )
+        if curation_owns_lease or self.config.role in {"historian", "retrieve"}:
             return nullcontext()
         return MemoryWriteLock(self.config.memory_root)
 
@@ -1549,8 +1516,6 @@ class RightMemoryRuntime:
                 query=message,
                 context_parts=(),
                 prefix_context=None,
-                recent_submitted_entries=[],
-                visible_recent_candidates={},
                 memory_commit=None,
                 model_history_json=None,
             )
@@ -1573,37 +1538,6 @@ class RightMemoryRuntime:
         diff = memory_diff_since(self.config.memory_root, base_commit, current_commit)
         diff_block = format_memory_diff_block(diff)
 
-        entries = collect_recent_submitted_memory(self.config.memory_root)
-        current_visible = {
-            entry.key: f"{entry.update_session_id}:{entry.candidate_id}"
-            for entry in entries
-        }
-        new_recent_entries = (
-            entries
-            if new_conversation
-            else [
-                entry
-                for entry in entries
-                if entry.key not in state.visible_recent_candidates
-            ]
-        )
-        current_selection_ids = set(current_visible.values())
-        no_longer_pending = (
-            []
-            if new_conversation
-            else sorted(
-                {
-                    selection_id
-                    for key, selection_id in state.visible_recent_candidates.items()
-                    if key not in current_visible
-                    and selection_id not in current_selection_ids
-                }
-            )
-        )
-        recent_block = format_recent_submitted_context_block(
-            new_recent_entries,
-            no_longer_pending=no_longer_pending,
-        )
         renderer = RetrieveSelectionRenderer(
             self.config.memory_root,
             max_output_chars=self.config.retrieve_max_output_chars,
@@ -1611,19 +1545,16 @@ class RightMemoryRuntime:
         updated_block = format_updated_material_block(
             renderer.changed_delivery_labels(
                 state.delivery_coverage,
-                recent_entries=entries,
             )
         )
         current_material_block = ""
         if include_returned:
             current_selection = renderer.current_delivery_selection(
                 state.delivery_coverage,
-                recent_entries=entries,
             )
             if (
                 current_selection.ids
                 or current_selection.sources
-                or current_selection.recent_candidates
             ):
                 context_renderer = RetrieveSelectionRenderer(
                     self.config.memory_root,
@@ -1631,18 +1562,19 @@ class RightMemoryRuntime:
                 )
                 current_material = context_renderer.render(
                     current_selection,
-                    recent_entries=entries,
                 )
                 current_material_block = format_current_material_block(
                     current_material.text
                 )
         prefix_context = snapshot.text if cli_agent_phase == "new" else None
+        from .learning_retrieval import format_learning_index
+
         context_parts = tuple(
             part
             for part in (
                 snapshot.text if new_conversation and prefix_context is None else "",
                 diff_block,
-                recent_block,
+                format_learning_index(self.config.memory_root),
                 updated_block,
                 current_material_block,
             )
@@ -1657,8 +1589,6 @@ class RightMemoryRuntime:
             query=message,
             context_parts=context_parts,
             prefix_context=prefix_context,
-            recent_submitted_entries=entries,
-            visible_recent_candidates=current_visible,
             memory_commit=current_commit,
             model_history_json=(
                 state.model_history_json
@@ -1679,7 +1609,6 @@ class RightMemoryRuntime:
             session_id,
             memory_commit=prepared.memory_commit,
             model_history_json=completed.model_history_json,
-            visible_recent_candidates=prepared.visible_recent_candidates,
             delivery=completed.rendered.delivery,
         )
 
@@ -1707,13 +1636,11 @@ class RightMemoryRuntime:
 
         if result.status in {"synced", "ahead"}:
             try:
-                queue_store = UpdateQueueStore(self.config.memory_root)
-                snapshot = queue_store.snapshot()
-                if snapshot.candidates or queue_store.outbox_candidates():
-                    AsyncUpdateStore(self.config.memory_root, "update").wake_worker()
+                from .curation_worker import wake_configured_curation
+                wake_configured_curation(self.config.memory_root)
             except Exception as exc:
                 print(
-                    f"warning: could not wake update worker after retrieve sync: {exc}",
+                    f"warning: could not wake curation worker after retrieve sync: {exc}",
                     file=sys.stderr,
                 )
 
@@ -1732,7 +1659,11 @@ class RightMemoryRuntime:
         raise_on_failure: bool = False,
         operation_id: str | None = None,
     ) -> None:
-        if self.config.role not in AUTOMATIC_WRITE_ROLES:
+        if self.config.memory_root.resolve() != self.config.state_root.resolve():
+            # A prepared curator worktree is unpublished; its coordinator owns
+            # publication and the durable effect outbox after the claim lands.
+            return
+        if self.config.role not in AUTOMATIC_WRITE_ROLES or self.config.role in CURATOR_ROLES:
             return
         if operation_id is None:
             results = publish_approved_file_views(self.config.memory_root)
@@ -1765,12 +1696,19 @@ class RightMemoryRuntime:
         except ImportError as exc:
             raise RuntimeError("install standalone dependencies with: pip install -e .") from exc
 
+        instructions = build_instructions(
+            self.config.memory_root, self.config.role, curation_mode=self._curation_mode,
+        )
+        if self._curation_mode == "maintain" and self.config.role in DOMAIN_ROLES.values():
+            budget = self.count_curation_tokens()
+            instructions += (
+                f"\n\nRetained-text budget for {budget['domain']}: "
+                f"{budget['retained_text_tokens']:,} of {budget['token_limit']:,} "
+                f"{budget['encoding']} tokens. Use count_curation_tokens to recount edited state.\n"
+            )
         kwargs: dict[str, Any] = {
             "model": build_model(self.config),
-            "instructions": build_instructions(
-                self.config.memory_root,
-                self.config.role,
-            ),
+            "instructions": instructions,
             "tools": self._agent_tools(),
             "retries": self.config.max_tool_retries,
         }
@@ -1801,6 +1739,8 @@ class RightMemoryRuntime:
             raise RuntimeError("cli-agent runtime requires agent_cli config")
         kwargs: dict[str, Any] = {
             "state_root": self.config.state_root,
+            "curation_config_root": self._curation_config_root,
+            "curation_mode": self._curation_mode,
             "fresh_provider_session": self.config.fresh_provider_session,
             "trace_event": self._trace,
         }
@@ -1819,6 +1759,8 @@ class RightMemoryRuntime:
                 self._agent_tool(self.tools.read_markdown),
                 self._agent_tool(self.tools.read_skill),
                 self._agent_tool(self.tools.read_mf),
+                self._agent_tool(self.tools.read_learning),
+                self._agent_tool(self.tools.search_learning),
             ]
         read_tools = [
             self._agent_tool(self.tools.glob),
@@ -1827,6 +1769,15 @@ class RightMemoryRuntime:
             self._agent_tool(self.tools.read_command),
             self._agent_tool(self.tools.outline_file),
         ]
+        domain_curator = self.config.role in DOMAIN_ROLES.values()
+        curation_parent = self.config.role == CURATION_PARENT_ROLE
+        if domain_curator or curation_parent:
+            read_tools.extend([
+                self._agent_tool(self.tools.read_learning),
+                self._agent_tool(self.tools.search_learning),
+            ])
+            if self._curation_mode == "maintain":
+                read_tools.append(self._agent_tool(self.count_curation_tokens))
         if self.config.role != "insight":
             read_tools.append(self._agent_tool(self.tools.validate_memory))
         if self.config.role in HISTORY_READ_ROLES:
@@ -1846,9 +1797,22 @@ class RightMemoryRuntime:
             self._agent_tool(self.tools.rename_file),
             self._agent_tool(self.tools.git_status),
             self._agent_tool(self.tools.git_diff),
-            self._agent_tool(self.tools.git_add),
-            self._agent_tool(self.tools.git_commit),
         ]
+        if not domain_curator or self._curation_task_id is None:
+            write_tools.extend([
+                self._agent_tool(self.tools.git_add),
+                self._agent_tool(self.tools.git_commit),
+            ])
+        if curation_parent and self._curation_task_id is not None:
+            dispatch = self._agent_tool(self.run_curator)
+
+            @wraps(dispatch)
+            async def run_curator_tool(domain: str, instructions: str = "") -> dict[str, Any]:
+                # A child can run its own standalone model, which Pydantic AI
+                # forbids from synchronous tool callbacks.
+                return await asyncio.to_thread(dispatch, domain, instructions)
+
+            write_tools.append(run_curator_tool)
         if self.config.role == "sync-reconciler":
             write_tools.append(self._agent_tool(self.tools.git_discard))
         if self.config.role == "shared-view-builder":
@@ -1862,6 +1826,28 @@ class RightMemoryRuntime:
         if self.config.sync.enabled and self.config.role in SYNC_TOOL_ROLES:
             write_tools.append(self._agent_tool(self.sync_push))
         return write_tools
+
+    def run_curator(self, domain: str, instructions: str = "") -> dict[str, Any]:
+        """Run the requested domain curator on this task's shared worktree."""
+        if self.config.role != CURATION_PARENT_ROLE or self._curation_task_id is None:
+            raise ValueError("running a domain curator requires an active parent curation task")
+        from .learning_service import LearningService
+
+        return LearningService(self.config.state_root).run_child(
+            self._curation_task_id, domain, instructions=instructions,
+        )
+
+    def count_curation_tokens(self, domain: str | None = None) -> dict[str, Any]:
+        """Measure edited retained text against a domain's limit. The parent supplies the domain."""
+        from .curation_budget import domain_budget
+
+        role_domain = next((key for key, role in DOMAIN_ROLES.items() if role == self.config.role), None)
+        domain = role_domain if domain is None else domain
+        if domain not in DOMAIN_ROLES or (self.config.role != CURATION_PARENT_ROLE and domain != role_domain):
+            raise ValueError("choose a curation domain this role can recount: memory, guidance, or skills")
+        return domain_budget(
+            self.config.memory_root, domain, state_root=self._curation_config_root,
+        )
 
     def _agent_tool(self, tool: Callable[..., Any]) -> Callable[..., Any]:
         wrapped = _retryable_tool(tool)
@@ -1900,25 +1886,6 @@ class RightMemoryRuntime:
 
         return UsageLimits(request_limit=MODEL_REQUEST_LIMIT)
 
-    def _update_execution_lock(self):
-        if self.config.role == "update":
-            return UpdateExecutionLock(self.config.memory_root)
-        return nullcontext()
-
-    def _prepare_update_artifacts(
-        self,
-        _origin_operation_id: str,
-        update_record: UpdateRecord | None,
-        worktree: Path,
-        _base_commit: str,
-        _candidate_commit: str | None,
-        _changed_paths: tuple[str, ...],
-        _summary: str,
-    ) -> tuple[str, ...]:
-        if update_record is not None:
-            path = UpdateRecordStore(worktree).write(update_record)
-            return (path.relative_to(worktree).as_posix(),)
-        return ()
 
     @property
     def last_write_result(self) -> IsolatedWriteResult | None:
@@ -2104,30 +2071,6 @@ class _IsolatedStateOverlay:
         if not root.exists():
             return []
         return [path.relative_to(self.overlay_root) for path in sorted(root.glob("*/*.json"))]
-
-
-def _advance_effect_watermark(
-    state_root: Path,
-    effect_name: str,
-    operation_id: str,
-    sequence: int,
-) -> bool:
-    path = state_root / ".runtime" / "operations" / "effects" / f"{effect_name}.json"
-    current_key: tuple[int, str] | None = None
-    if path.exists():
-        data = json.loads(path.read_text(encoding="utf-8"))
-        current_id = data.get("operation_id") if isinstance(data, dict) else None
-        current_sequence = data.get("sequence") if isinstance(data, dict) else None
-        if not isinstance(current_id, str) or type(current_sequence) is not int or current_sequence < 1:
-            raise ValueError(f"invalid semantic effect watermark: {path}")
-        current_key = (current_sequence, current_id)
-    if current_key is not None and current_key > (sequence, operation_id):
-        return False
-    _write_state_json_file(
-        {"operation_id": operation_id, "sequence": sequence},
-        path,
-    )
-    return True
 
 
 def _copy_state_file(source: Path, destination: Path) -> None:

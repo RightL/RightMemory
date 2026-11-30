@@ -1,33 +1,107 @@
 # RightMemory Design Notes
 
-## Native Assistant Execution
+## Shared Evidence and Domain Curation
 
-Assistant execution separates the agent's judgment from RightMemory's deterministic
-storage boundary. The shared orchestrator skill delegates retrieval needs and submits
-evidence. A Retrieve child prepares access to live source files and pending evidence,
-then summarizes what matters. An Update child uses the canonical Update instructions
-and native file tools in a persistent Git worktree. CLI JSON and MCP call the same
-model-free core; neither constructs an internal role agent.
+One submission preserves the useful evidence from an interaction. Memory, guidance,
+and skills each judge that evidence against their own core. Keeping submission shared
+avoids requiring the working agent to decide too early whether an interaction will
+matter as personal context, collaboration guidance, or reusable method.
 
-Batching reuses the existing candidate identity, reservation policy, and synchronized
-Git queue. Readiness is carried in ordinary tool results, including instructions for a
-child to relay the notice to its main agent. A notice does not acquire ownership.
-Local assistant reservations survive individual CLI processes; synchronized claims use
-a stable assistant-specific holder so the old worker cannot resume the same live lease.
+A parent owns the usefulness and coherence of the affected state as a whole.
+Separate domain judgments can repeat the same account without added value, or omit
+useful material because each assumes another domain will keep it. The parent reviews
+retention and omission against the evidence and the existing domain cores, deciding
+what should remain and where before publication. Its core is shared by Update and
+Maintain; it does not replace the domains' learning purposes.
 
-A batch retains its evidence identity across attempts. Each attempt has its own worktree,
-version, and fenced semantic operation. Completion freezes committed edits, validates
-every original commit and the complete candidate, retains the existing UpdateRecord,
-and publishes through the existing write supervisor or Git queue finalizer. Prepared
-results have an external finalizer so ordinary worker recovery cannot publish them
-without their current claim. Durable outcomes recover interrupted acknowledgement;
-failed publication retries the prepared result without repeating agent judgment.
+Domain agents edit disjoint files in one isolated candidate worktree. Their changes
+are proposals until the parent has reviewed the combined files and made any needed corrections.
+The parent stages and commits; the program validates and publishes once. Sharing a
+worktree avoids merging three separately prepared versions of the same state.
+Update gives all three domains one evidence batch. Focused maintenance uses the same
+parent flow with only the requested domain writable. Domain execution remains
+available within a parent task for delegation and recovery, without separate
+publication or evidence retirement.
 
-This is a separate execution path. It preserves the existing runtime and does not claim
-equivalent model history, incremental retrieval caches, delivery suppression, watchers,
-or maintenance scheduling. Ordinary sync is shared; semantic sync conflicts remain an
-explicit blocked state until reconciled. Usage and verification are documented in
-[Assistant Execution](docs/ASSISTANT_EXECUTION.md).
+Capture and generalization have different thresholds. Useful circumstances or partial
+work experience may deserve retention without becoming a broad rule or polished skill.
+Curators preserve that value in ordinary context, guidance cases, or experience files.
+Pending evidence is retrievable while it awaits processing. Once all three domains
+finish, the program removes the raw candidate from current state rather than growing a
+second history collection. Processing receipts retain identities and hashes; Git keeps
+its existing history.
+
+Update and Maintain share the same domain intent and publication boundary. Update
+starts from a bounded candidate batch. Maintain reassesses related records as a
+collection within the requested scope, deciding what should remain and whose future
+work it helps. Deletion is the primary way to reduce accumulated material; compaction
+improves retained content while preserving the concrete context needed to use it.
+Repeated compaction can erase the circumstances that make a record understandable
+and applicable. The domain's learning purpose remains
+the same. Maintenance does not consume pending evidence.
+The program owns claims, processing records, withdrawal, and cleanup; models judge
+and edit curated content.
+
+Maintenance uses separate retained-text ceilings for ordinary Memory (16,000 tokens), guidance
+and correction cases (4,000), and experiences and skills (24,000). Guidance has the
+smallest allowance because broadly applied behavioral instructions should stay
+selective; ordinary context needs more room for distinct circumstances; reusable
+work cases and supporting resources need the most. These are adjustable starting
+limits, not measured optima. Sharing one pool would let one domain's growth crowd
+out another purpose. Spare capacity does not make low-value content worth retaining.
+
+The program measures complete domain-owned text with one bundled, pinned tokenizer
+and enforces the configured ceiling when maintenance publishes. Ordinary updates
+have no token cap: making room while judging incoming evidence would divide the
+agent's attention and may degrade deletion or compaction decisions. Updates can grow
+the retained state again; requested maintenance owns the broader cleanup judgment.
+The shared maintenance instructions are supplied only for that task mode.
+A cap cannot establish semantic quality or authorize broader edits. Counting includes
+unreferenced files and skill text resources so moving text into a backing file does
+not evade the limit; binary resources are reported separately. The active root owns
+the settings while isolated worktrees supply the text being measured. Caps are not
+graph validity rules: an oversized root remains readable and accepts ordinary updates,
+while an over-limit maintenance result cannot publish. Maintenance leaves pending
+evidence for Update to process.
+
+Batch readiness and batch size serve separate purposes. Count and waiting-time
+triggers let related evidence accumulate and reduce repeated model work; size bounds
+limit each run. One shared batch record retains the evidence admitted by a trigger until
+all of it has been processed or withdrawn, so a size limit does not impose another
+waiting period on the remainder. Later submissions accumulate separately. Both
+executors use the same readiness policy, checked again against synchronized
+evidence when acquiring a new claim. Recovery retains its existing evidence and
+proceeds without waiting for another batch to accumulate.
+
+## Native and Configured Execution
+
+The shared service prepares isolated worktrees and publishes validated results for
+both executors. Configured submission wakes a bounded background worker. Native
+execution returns readiness to the main assistant, which delegates one parent to the
+prepared task. That parent prepares domain attempts and delegates their work in the
+shared candidate. A notice does not acquire ownership, and an interrupted active task is
+not a new delegation request.
+
+A task retains its selected evidence across attempts. One parent claim fences
+publication, and configured execution also guards its local parent and domain workers. Claims do
+not expire merely because native work is slow. Completion validates the result and
+publishes against the current claim. Prepared results and durable outcomes let an
+interrupted completion recover without repeating model judgment; unfinished program
+effects retry through completion as well. Explicit task retry replaces abandoned edits
+while fencing their old owner. Domain attempt ids reject stale completions; child
+completion leaves live files and evidence receipts unchanged. In every execution mode,
+domain agents can work in parallel on their assigned files. The parent waits for them,
+reviews the combined result, and makes any needed corrections before committing.
+Standalone edit tools enforce domain file boundaries. CLI-agent and host-provided
+subagents use their own file tools, with assigned ownership and parent review.
+A whole-worktree comparison cannot attribute edits to one worker while others are
+editing, so publication validates the combined result against the requested scope.
+
+Native Retrieve prepares access to real source files and a compact learning index,
+then returns an attributed handoff with native file tools. This shares storage and
+semantic judgment with the internal runtime without claiming identical model history,
+incremental retrieval caching, delivery suppression, or watcher scheduling. Usage is
+documented in [Assistant Execution](docs/ASSISTANT_EXECUTION.md).
 
 ## Embedding Retrieval
 
@@ -38,6 +112,10 @@ Search units follow the canonical graph rather than a second Markdown parser. An
 The ordinary runtime owns source validation, sync, snapshot consistency, and a disposable vector cache. A separate model service keeps independently selected embedding and reranking adapters loaded. Model-specific loading, input formatting, and token limits belong to those adapters; the transport and retrieval client consume their reported dimensions and capacities. Cache identities include source text, model contents, encoding settings, and adapter revision, so a reranker replacement can reuse vectors while an embedding change rebuilds them. Queries are independent; the caller supplies the current need and may receive repeated results. Separate bookkeeping keeps the existing agent retriever's native conversation and delivery semantics intact when the user changes retrieval settings.
 
 Service availability is independent of Memory validity. Keeping an agent executor configured supplies a per-query fallback when the model service fails; the next query tries embedding again. The fallback reuses the ordinary agent retriever and its session history, so it needs no second rendering policy or persistent health state. Invalid sources, unstable snapshots, and local output limits still fail visibly. A successful search does not trigger fallback merely because its results might be irrelevant.
+
+The optional retrieval filter adds a query-specific reading step after ranking. Its natural-language output preserves useful context while leaving unrelated parts of large source files out of the handoff. Filtering is separate from curation: it neither edits stored sources nor makes pending evidence settled. Each call uses a fresh ephemeral Codex conversation. RightMemory supplies the filter instructions, current query, and full selected candidates without earlier retrieval history. Reusing conversation history would mix stale candidates and earlier needs into independent queries, so there is no filter session mapping or reusable prefix. Closing the per-call connection releases the in-memory thread; ordinary agent retrieval retains its own persisted-session lifecycle. Filter failures remain visible rather than returning the unfiltered payload as though filtering succeeded.
+
+The filter reduces inherited Codex context through per-thread configuration. Codex merges configuration tables recursively, so disabling inherited MCP servers requires reading their names and setting each server's enabled flag to false; an empty server table does not clear them. Project documents, the automatic skills catalog, delegation, and supported optional context and tools are disabled for the filter. Codex may still inject global user instructions and host tools. Ephemeral storage and fresh history therefore do not establish a fully isolated text-only request. Verification inspects the constructed request as well as the effective MCP status rather than inferring isolation from configuration flags alone.
 
 ## Human-Owned Pursuit Map
 
@@ -83,7 +161,7 @@ Pursuit items are coarse and often span several conversations or tasks. Rather t
 
 Manager keeps the broader picture, synthesizes outcomes, helps decide what happens next, and creates or coordinates separate temporary worker tasks. Light inspection needed for accurate coordination is natural, but substantive investigation, implementation, experimentation, and debugging belong in those separate worker tasks.
 
-Codex App owns conversations, tasks, and pinning. RightMemory stores no Manager conversation association or task status. Worker task progress, failure, or completion does not automatically change Pursuit or Memory. The Manager conversation invokes `maintain-rightmemory` or `maintain-pursuit-map` only when the user explicitly asks to change RightMemory.
+Codex App owns conversations, tasks, and pinning. RightMemory stores no Manager conversation association or task status. Worker task progress, failure, or completion does not automatically change Pursuit or Memory. For requested changes, the Manager conversation invokes the workflow that owns the content: ordinary Memory, agent guidance, work skills, or the Pursuit map.
 
 ### Existing data remains readable
 

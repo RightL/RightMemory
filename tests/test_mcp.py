@@ -4,48 +4,41 @@ import asyncio
 import json
 import tempfile
 import unittest
-from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from mcp import Client
 from mcp.types import CallToolResult
 
 from rightmemory import entrypoint
-from rightmemory.async_update import (
-    STATUS_MANUAL_RECOVERY,
-    AsyncUpdateJob,
-    AsyncUpdateState,
-)
 from rightmemory.config import RuntimeConfig
+from rightmemory.learning import list_learning_candidates
+from rightmemory.learning_service import LearningService
 from rightmemory.mcp import DefaultMcpBackend, create_mcp_server
-from rightmemory.update_alerts import collect_update_recovery_summary
-from rightmemory.update_queue import (
-    UpdateCandidate,
-    UpdateQueueRecovery,
-    UpdateQueueStore,
-    update_candidate_batch_id,
-)
+from rightmemory.sync import SyncResult
+from tests.isolated_write_test_base import IsolatedWriteTestBase
 
 
 class FakeBackend:
     def __init__(self) -> None:
-        self.calls: list[tuple[str, str, str]] = []
+        self.calls: list[tuple[object, ...]] = []
         self.warning: str | None = None
         self.submit_warning: str | None = None
+        self.error: Exception | None = None
 
     def retrieve(self, session_id: str, need: str) -> str:
         self.calls.append(("retrieve", session_id, need))
         return "retrieved context"
 
-    def submit_update(self, session_id: str, evidence: str) -> str | None:
-        self.calls.append(("submit", session_id, evidence))
+    def submit(
+        self, session_id: str, evidence: str, request_id: str | None = None,
+    ) -> str | None:
+        self.calls.append(("submit", session_id, evidence, request_id))
+        if self.error is not None:
+            raise self.error
         return self.submit_warning
-
-    def capture_guidance(self, session_id: str, evidence: str) -> None:
-        self.calls.append(("guidance", session_id, evidence))
 
     def actionable_warning(self) -> str | None:
         return self.warning
@@ -73,14 +66,13 @@ class McpToolTests(unittest.TestCase):
         self.backend = FakeBackend()
         self.server = create_mcp_server(Path("/unused"), backend=self.backend)
 
-    def test_server_exposes_only_the_three_ordinary_agent_tools(self):
+    def test_server_exposes_exactly_retrieve_and_submit(self):
         tools = asyncio.run(_list_tools(self.server))
         self.assertEqual(
             {tool.name for tool in tools},
             {
                 "rightmemory_retrieve",
-                "rightmemory_submit_update",
-                "rightmemory_capture_guidance",
+                "rightmemory_submit",
             },
         )
 
@@ -93,40 +85,275 @@ class McpToolTests(unittest.TestCase):
         )
 
         self.assertEqual(self.backend.calls, [("retrieve", "session", "need")])
+        self.assertFalse(result.is_error)
         self.assertEqual(len(result.content), 2)
+        self.assertIsNone(result.structured_content)
 
-    def test_successful_update_submission_is_silent(self):
+    def test_submit_routes_raw_evidence_and_request_id_with_empty_success(self):
+        evidence = "  Original evidence\n\n    code\n"
+        request_id = " request-one "
         result = call_tool(
             self.server,
-            "rightmemory_submit_update",
-            {"session_id": "session", "evidence": "evidence"},
+            "rightmemory_submit",
+            {"session_id": " session ", "evidence": evidence, "request_id": request_id},
         )
 
-        self.assertEqual(self.backend.calls, [("submit", "session", "evidence")])
+        self.assertEqual(self.backend.calls, [("submit", "session", evidence, request_id)])
+        self.assertFalse(result.is_error)
         self.assertEqual(result.content, [])
+        self.assertIsNone(result.structured_content)
 
-    def test_update_submission_returns_only_an_actionable_warning(self):
-        self.backend.submit_warning = "warning"
+    def test_submit_without_request_id_passes_none(self):
         result = call_tool(
             self.server,
-            "rightmemory_submit_update",
-            {"session_id": "session", "evidence": "evidence"},
+            "rightmemory_submit",
+            {"session_id": "session", "evidence": "Evidence"},
         )
 
-        self.assertEqual(len(result.content), 1)
-
-    def test_successful_guidance_capture_is_silent(self):
-        result = call_tool(
-            self.server,
-            "rightmemory_capture_guidance",
-            {"session_id": " session ", "evidence": " evidence "},
-        )
-
-        self.assertEqual(self.backend.calls, [("guidance", "session", "evidence")])
+        self.assertEqual(self.backend.calls, [("submit", "session", "Evidence", None)])
+        self.assertFalse(result.is_error)
         self.assertEqual(result.content, [])
+        self.assertIsNone(result.structured_content)
+
+    def test_submit_returns_actionable_warnings_as_successful_text(self):
+        for submit_warning, recovery_warning, count in (
+            ("capture warning", None, 1),
+            (None, "recovery warning", 1),
+            ("capture warning", "recovery warning", 2),
+        ):
+            with self.subTest(submit_warning=bool(submit_warning), recovery_warning=bool(recovery_warning)):
+                self.backend.submit_warning = submit_warning
+                self.backend.warning = recovery_warning
+                result = call_tool(
+                    self.server,
+                    "rightmemory_submit",
+                    {"session_id": "session", "evidence": "Evidence"},
+                )
+
+                self.assertFalse(result.is_error)
+                self.assertEqual(len(result.content), count)
+                self.assertIsNone(result.structured_content)
+
+    def test_submit_failure_is_not_an_empty_success(self):
+        for error in (ValueError("invalid evidence"), OSError("write failed"), RuntimeError("capture failed")):
+            with self.subTest(error_type=type(error).__name__):
+                self.backend.error = error
+                result = call_tool(
+                    self.server,
+                    "rightmemory_submit",
+                    {"session_id": "session", "evidence": "Evidence"},
+                )
+
+                self.assertTrue(result.is_error)
+                self.assertGreater(len(result.content), 0)
+                self.assertIsNone(result.structured_content)
+
+    def test_submit_rejects_invalid_session_before_backend_capture(self):
+        for session_id in (" ", "line\nbreak", "null\x00byte"):
+            with self.subTest(session_id=session_id):
+                result = call_tool(
+                    self.server,
+                    "rightmemory_submit",
+                    {"session_id": session_id, "evidence": "Evidence"},
+                )
+
+                self.assertTrue(result.is_error)
+                self.assertGreater(len(result.content), 0)
+        self.assertEqual(self.backend.calls, [])
+
+
+def _submission_response(
+    *, sync_status="pushed", worker_status="started", status="pending", created=True,
+):
+    return {
+        "ok": True,
+        "saved": True,
+        "candidate_id": "a" * 64,
+        "created": created,
+        "pending_domains": ["memory", "guidance", "skills"] if status == "pending" else [],
+        "status": status,
+        "sync": {"status": sync_status},
+        "worker": {"status": worker_status},
+        "curation": [{"domain": "memory", "ready": True, "candidate_count": 20}],
+    }
 
 
 class DefaultMcpBackendTests(unittest.TestCase):
+    def test_configured_submit_routes_capture_arguments_without_returning_receipt(self):
+        root = Path("/memory")
+        backend = DefaultMcpBackend(root, codex_runner=Mock())
+        server = create_mcp_server(root, backend=backend)
+        evidence = "  Evidence\n\n    preserve spacing\n"
+        request_id = " request-one "
+
+        with patch("rightmemory.learning_service.LearningService") as service_class, patch(
+            "rightmemory.mcp._actionable_curation_warning", return_value=None,
+        ):
+            service = service_class.return_value
+            service.submit.return_value = _submission_response()
+            result = call_tool(
+                server,
+                "rightmemory_submit",
+                {"session_id": " session ", "evidence": evidence, "request_id": request_id},
+            )
+
+        service_class.assert_called_once_with(root)
+        service.submit.assert_called_once_with("session", evidence, request_id, executor="configured")
+        self.assertFalse(result.is_error)
+        self.assertEqual(result.content, [])
+        self.assertIsNone(result.structured_content)
+
+    def test_healthy_new_and_repeated_submissions_are_silent(self):
+        backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
+        server = create_mcp_server(backend.memory_root, backend=backend)
+
+        with patch("rightmemory.learning_service.LearningService") as service_class, patch(
+            "rightmemory.mcp._actionable_curation_warning", return_value=None,
+        ):
+            for status, created in (("pending", True), ("pending", False), ("completed", False)):
+                for sync_status in ("pushed", "disabled"):
+                    for worker_status in ("started", "running"):
+                        with self.subTest(status=status, created=created, sync=sync_status, worker=worker_status):
+                            service_class.return_value.submit.return_value = _submission_response(
+                                status=status, created=created,
+                                sync_status=sync_status, worker_status=worker_status,
+                            )
+                            result = call_tool(
+                                server,
+                                "rightmemory_submit",
+                                {"session_id": "session", "evidence": "Evidence"},
+                            )
+
+                            self.assertFalse(result.is_error)
+                            self.assertEqual(result.content, [])
+                            self.assertIsNone(result.structured_content)
+
+    def test_saved_submissions_report_sync_and_worker_failures_without_error_flag(self):
+        backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
+        server = create_mcp_server(backend.memory_root, backend=backend)
+        cases = [
+            _submission_response(sync_status=status)
+            for status in ("offline", "conflict", "dirty", "pending")
+        ] + [
+            _submission_response(worker_status=status)
+            for status in ("error", "deferred")
+        ]
+        for response in cases:
+            with self.subTest(sync=response["sync"]["status"], worker=response["worker"]["status"]):
+                with patch("rightmemory.learning_service.LearningService") as service_class, patch(
+                    "rightmemory.mcp._actionable_curation_warning", return_value=None,
+                ):
+                    service_class.return_value.submit.return_value = response
+                    result = call_tool(
+                        server,
+                        "rightmemory_submit",
+                        {"session_id": "session", "evidence": "Evidence"},
+                    )
+
+                self.assertFalse(result.is_error)
+                self.assertEqual(len(result.content), 1)
+                self.assertIsNone(result.structured_content)
+
+    def test_saved_submission_reports_curation_status_inspection_failure(self):
+        backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
+        response = _submission_response()
+        response["curation"] = {"status": "error", "error": "status unavailable"}
+        server = create_mcp_server(backend.memory_root, backend=backend)
+
+        with patch("rightmemory.learning_service.LearningService") as service_class, patch(
+            "rightmemory.mcp._actionable_curation_warning", return_value=None,
+        ):
+            service_class.return_value.submit.return_value = response
+            result = call_tool(
+                server,
+                "rightmemory_submit",
+                {"session_id": "session", "evidence": "Evidence"},
+            )
+
+        self.assertFalse(result.is_error)
+        self.assertEqual(len(result.content), 1)
+        self.assertIsNone(result.structured_content)
+
+    def test_withdrawn_retry_returns_warning_even_when_sync_and_worker_are_healthy(self):
+        backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
+        server = create_mcp_server(backend.memory_root, backend=backend)
+
+        with patch("rightmemory.learning_service.LearningService") as service_class, patch(
+            "rightmemory.mcp._actionable_curation_warning", return_value=None,
+        ):
+            service_class.return_value.submit.return_value = _submission_response(
+                status="withdrawn", created=False,
+            )
+            result = call_tool(
+                server,
+                "rightmemory_submit",
+                {"session_id": "session", "evidence": "Evidence", "request_id": "request"},
+            )
+
+        self.assertFalse(result.is_error)
+        self.assertEqual(len(result.content), 1)
+        self.assertIsNone(result.structured_content)
+
+    def test_retrieve_does_not_query_learning_notices(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            config = RuntimeConfig(role="retrieve", memory_root=root, state_root=root)
+            runtime = SimpleNamespace(
+                run_session_turn=Mock(return_value="context"), cleanup=Mock(),
+            )
+            backend = DefaultMcpBackend(root, codex_runner=Mock())
+            server = create_mcp_server(root, backend=backend)
+
+            with patch("rightmemory.mcp.load_config", return_value=config), patch(
+                "rightmemory.mcp.RightMemoryRuntime", return_value=runtime,
+            ), patch(
+                "rightmemory.curation_worker.CurationWorker.status", return_value={"live": True},
+            ) as worker_status, patch(
+                "rightmemory.learning_service.LearningService.notices",
+            ) as notices:
+                result = call_tool(
+                    server, "rightmemory_retrieve", {"session_id": "session", "need": "need"},
+                )
+
+            self.assertFalse(result.is_error)
+            self.assertEqual(len(result.content), 1)
+            self.assertIsNone(result.structured_content)
+            runtime.run_session_turn.assert_called_once_with("session", "need")
+            runtime.cleanup.assert_called_once_with()
+            worker_status.assert_called_once_with()
+            notices.assert_not_called()
+
+    def test_retrieve_returns_worker_status_failures_as_warnings(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            config = RuntimeConfig(role="retrieve", memory_root=root, state_root=root)
+            runtime = SimpleNamespace(
+                run_session_turn=Mock(return_value="context"), cleanup=Mock(),
+            )
+            backend = DefaultMcpBackend(root, codex_runner=Mock())
+            server = create_mcp_server(root, backend=backend)
+            failures = (
+                {"live": False, "error": "worker failed"},
+                OSError("status unavailable"),
+                ValueError("invalid status"),
+                RuntimeError("status unavailable"),
+            )
+
+            with patch("rightmemory.mcp.load_config", return_value=config), patch(
+                "rightmemory.mcp.RightMemoryRuntime", return_value=runtime,
+            ):
+                for failure in failures:
+                    with self.subTest(failure_type=type(failure).__name__):
+                        kwargs = {"return_value": failure} if isinstance(failure, dict) else {"side_effect": failure}
+                        with patch("rightmemory.curation_worker.CurationWorker.status", **kwargs):
+                            result = call_tool(
+                                server, "rightmemory_retrieve", {"session_id": "session", "need": "need"},
+                            )
+
+                        self.assertFalse(result.is_error)
+                        self.assertEqual(len(result.content), 2)
+                        self.assertIsNone(result.structured_content)
+
     def test_factory_owned_backend_closes_with_server_lifespan(self):
         with patch(
             "rightmemory.codex_sdk.CodexSdkRunner.close",
@@ -190,7 +417,7 @@ class DefaultMcpBackendTests(unittest.TestCase):
                 "rightmemory.mcp.RightMemoryRuntime",
                 return_value=runtime,
             ), patch(
-                "rightmemory.mcp._actionable_update_warning",
+                "rightmemory.mcp._actionable_curation_warning",
                 return_value=None,
             ):
                 call_tool(
@@ -297,148 +524,92 @@ class DefaultMcpBackendTests(unittest.TestCase):
                 self.assertGreaterEqual(event[field], 0.0)
             runtime.cleanup.assert_called_once_with()
 
-    def test_post_save_worker_failure_does_not_ask_for_resubmission(self):
-        candidate_uid = "a" * 32
-        store = SimpleNamespace()
-        store.submit = unittest.mock.Mock(side_effect=RuntimeError("worker failed"))
-        store.read = unittest.mock.Mock(
-            return_value=SimpleNamespace(accepted_candidate_uids=[candidate_uid])
-        )
 
-        with patch("rightmemory.mcp.AsyncUpdateStore", return_value=store), patch(
-            "rightmemory.mcp.uuid.uuid4",
-            return_value=SimpleNamespace(hex=candidate_uid),
+class McpSubmissionPersistenceTests(IsolatedWriteTestBase):
+    def setUp(self):
+        super().setUp()
+        self.backend = DefaultMcpBackend(self.root, codex_runner=Mock())
+        self.server = create_mcp_server(self.root, backend=self.backend)
+
+    def test_sync_and_wake_failures_keep_saved_evidence_and_retry_does_not_duplicate(self):
+        evidence = "  Original evidence\n\n    preserve this code\n"
+        arguments = {"session_id": "session", "evidence": evidence, "request_id": "request"}
+        with patch(
+            "rightmemory.learning_service.SyncManager.push", side_effect=OSError("sync unavailable"),
+        ) as push, patch(
+            "rightmemory.curation_worker.CurationWorker.wake", side_effect=RuntimeError("worker unavailable"),
+        ) as wake, patch(
+            "rightmemory.curation_worker.CurationWorker.status", return_value={"live": False},
         ):
-            warning = DefaultMcpBackend(Path("/memory")).submit_update(
-                "session",
-                "evidence",
+            first = call_tool(self.server, "rightmemory_submit", arguments)
+            candidates = list_learning_candidates(self.root)
+            self.assertEqual(len(candidates), 1)
+            candidate = candidates[0]
+            self.assertEqual(candidate.evidence, evidence)
+            self.assertEqual(candidate.session_id, "session")
+            self.assertEqual(candidate.request_id, "request")
+            captured_head = self._git("rev-parse", "HEAD")
+            path = self.root / "learning" / "candidates" / f"{candidate.candidate_id}.json"
+            captured_bytes = path.read_bytes()
+
+            repeated = call_tool(self.server, "rightmemory_submit", arguments)
+
+        for result in (first, repeated):
+            self.assertFalse(result.is_error)
+            self.assertEqual(len(result.content), 1)
+            self.assertIsNone(result.structured_content)
+        self.assertNotEqual(captured_head, self.initial_head)
+        self.assertEqual(self._git("rev-parse", "HEAD"), captured_head)
+        self.assertEqual(path.read_bytes(), captured_bytes)
+        self.assertEqual(list_learning_candidates(self.root), candidates)
+        self.assertEqual(self._git("status", "--short"), "")
+        self.assertEqual(push.call_count, 2)
+        self.assertEqual(wake.call_count, 2)
+
+    def test_capture_failure_has_error_flag_and_does_not_sync_or_wake(self):
+        with patch("rightmemory.learning_service.SyncManager.push") as push, patch(
+            "rightmemory.curation_worker.CurationWorker.wake",
+        ) as wake, patch(
+            "rightmemory.curation_worker.CurationWorker.status",
+        ) as worker_status:
+            result = call_tool(
+                self.server,
+                "rightmemory_submit",
+                {"session_id": "session", "evidence": " \n", "request_id": "request"},
             )
 
-        self.assertIsInstance(warning, str)
-        store.submit.assert_called_once_with(
-            "session",
-            "evidence",
-            candidate_uid=candidate_uid,
-        )
+        self.assertTrue(result.is_error)
+        self.assertGreater(len(result.content), 0)
+        self.assertIsNone(result.structured_content)
+        self.assertEqual(list_learning_candidates(self.root), ())
+        self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
+        push.assert_not_called()
+        wake.assert_not_called()
+        worker_status.assert_not_called()
 
-    def test_failure_before_candidate_is_saved_remains_an_error(self):
-        candidate_uid = "b" * 32
-        store = SimpleNamespace()
-        store.submit = unittest.mock.Mock(side_effect=RuntimeError("not saved"))
-        store.read = unittest.mock.Mock(
-            return_value=SimpleNamespace(accepted_candidate_uids=[])
-        )
-        queue = SimpleNamespace()
-        queue.read_outbox = unittest.mock.Mock(return_value=None)
-
-        with patch("rightmemory.mcp.AsyncUpdateStore", return_value=store), patch(
-            "rightmemory.mcp.UpdateQueueStore",
-            return_value=queue,
+    def test_withdrawn_retry_keeps_receipt_without_restoring_candidate(self):
+        arguments = {"session_id": "session", "evidence": "Evidence", "request_id": "request"}
+        with patch(
+            "rightmemory.learning_service.SyncManager.push", return_value=SyncResult("disabled", ""),
         ), patch(
-            "rightmemory.mcp.uuid.uuid4",
-            return_value=SimpleNamespace(hex=candidate_uid),
+            "rightmemory.curation_worker.CurationWorker.wake", return_value={"status": "running"},
+        ), patch(
+            "rightmemory.curation_worker.CurationWorker.status", return_value={"live": True},
         ):
-            with self.assertRaises(RuntimeError):
-                DefaultMcpBackend(Path("/memory")).submit_update(
-                    "session",
-                    "evidence",
-                )
+            first = call_tool(self.server, "rightmemory_submit", arguments)
+            candidate_id = list_learning_candidates(self.root)[0].candidate_id
+            LearningService(self.root).withdraw(candidate_id)
+            withdrawn_head = self._git("rev-parse", "HEAD")
+            repeated = call_tool(self.server, "rightmemory_submit", arguments)
 
-
-class UpdateRecoveryAlertTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tempdir = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tempdir.cleanup)
-        self.root = Path(self.tempdir.name)
-
-    def test_clean_root_has_no_recovery_alert(self):
-        summary = collect_update_recovery_summary(self.root)
-
-        self.assertFalse(summary.required)
-        self.assertEqual(summary.local_candidates, 0)
-        self.assertEqual(summary.synchronized_candidates, 0)
-        self.assertIsNone(summary.warning())
-
-    def test_counts_local_manual_recovery_without_mutating_state(self):
-        state_root = self.root / ".runtime" / "async" / "update"
-        state_root.mkdir(parents=True)
-        state = AsyncUpdateState(
-            status=STATUS_MANUAL_RECOVERY,
-            session_id="session-one",
-            role="update",
-            current_batch=[
-                AsyncUpdateJob(
-                    id=1,
-                    candidate_uid="1" * 32,
-                    message="one",
-                    submitted_at="2026-08-18T00:00:00+00:00",
-                )
-            ],
-            pending=[
-                AsyncUpdateJob(
-                    id=2,
-                    candidate_uid="2" * 32,
-                    message="two",
-                    submitted_at="2026-08-18T00:01:00+00:00",
-                )
-            ],
-            accepted_candidate_uids=["1" * 32, "2" * 32],
-            next_id=3,
-        )
-        path = state_root / "session-one.json"
-        content = json.dumps(asdict(state), ensure_ascii=False, indent=2) + "\n"
-        path.write_text(content, encoding="utf-8")
-
-        summary = collect_update_recovery_summary(self.root)
-
-        self.assertEqual(summary.local_candidates, 2)
-        self.assertEqual(summary.local_sessions, 1)
-        self.assertTrue(summary.required)
-        self.assertEqual(path.read_text(encoding="utf-8"), content)
-
-    def test_counts_synchronized_manual_recovery(self):
-        candidates = (
-            UpdateCandidate(
-                uid="4" * 32,
-                session_id="session-four",
-                display_id=1,
-                message="four",
-                submitted_at="2026-08-18T00:00:00+00:00",
-            ),
-            UpdateCandidate(
-                uid="5" * 32,
-                session_id="session-five",
-                display_id=1,
-                message="five",
-                submitted_at="2026-08-18T00:01:00+00:00",
-            ),
-        )
-        store = UpdateQueueStore(self.root)
-        for candidate in candidates:
-            store.write_candidate(candidate)
-        store.write_recovery(
-            UpdateQueueRecovery(
-                batch_id=update_candidate_batch_id(candidates),
-                candidate_uids=tuple(candidate.uid for candidate in candidates),
-                attempts=2,
-                reason_code="processing_failed",
-                retry_at=None,
-                manual_recovery=True,
-            )
-        )
-
-        summary = collect_update_recovery_summary(self.root)
-
-        self.assertEqual(summary.synchronized_candidates, 2)
-        self.assertTrue(summary.required)
-
-    def test_malformed_local_state_is_reported(self):
-        state_root = self.root / ".runtime" / "async" / "update"
-        state_root.mkdir(parents=True)
-        (state_root / "broken.json").write_text("{", encoding="utf-8")
-
-        with self.assertRaises(ValueError):
-            collect_update_recovery_summary(self.root)
+        self.assertFalse(first.is_error)
+        self.assertEqual(first.content, [])
+        self.assertFalse(repeated.is_error)
+        self.assertEqual(len(repeated.content), 1)
+        self.assertIsNone(repeated.structured_content)
+        self.assertEqual(list_learning_candidates(self.root), ())
+        self.assertEqual(self._git("rev-parse", "HEAD"), withdrawn_head)
+        self.assertEqual(self._git("status", "--short"), "")
 
 
 class McpEntrypointTests(unittest.TestCase):
