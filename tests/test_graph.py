@@ -162,7 +162,7 @@ class PursuitGrammarTests(unittest.TestCase):
             "PURSUIT_parent.md": "# Child {#child}\n\n- `old-child` Child leaf. → []\n",
         }
         for name, text in sources.items():
-            (self.root / name).write_text(text, encoding="utf-8")
+            (self.root / name).write_text(text, encoding="utf-8", newline="\n")
 
         manifest = build_graph_manifest(self.root)
 
@@ -197,7 +197,7 @@ class PursuitGrammarTests(unittest.TestCase):
         for suffix in (" Graph leaf. → []", " description"):
             with self.subTest(suffix=suffix):
                 text = "# Pursuits\n\n## Focus\n\n- `direction`" + suffix + "\n\n## Direction {#direction}\n"
-                (self.root / "PURSUITS.md").write_text(text, encoding="utf-8")
+                (self.root / "PURSUITS.md").write_text(text, encoding="utf-8", newline="\n")
                 invalid = build_graph_manifest(self.root)
                 self.assertTrue(any("must contain only a backticked Pursuit heading id" in error for error in invalid.errors))
                 self.assertEqual(invalid.focus_ids, [])

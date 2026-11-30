@@ -339,7 +339,7 @@ def learning_candidate_files(root: Path) -> tuple[Path, ...]:
 
 def learning_curated_files(root: Path) -> tuple[Path, ...]:
     """Return curated Markdown and skill assets, excluding sources and receipts."""
-    return tuple(_require_state(Path(root)).curated_files)
+    return tuple(sorted(_require_state(Path(root)).curated_files))
 
 
 def learning_readable_files(root: Path) -> tuple[Path, ...]:
