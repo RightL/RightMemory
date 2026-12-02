@@ -22,6 +22,8 @@ Keep a concrete example when its circumstances are more informative than a gener
 
 Use natural-language documents under `learning/guidance/` for current guidance and useful supporting examples. Keep enough context to apply or reconsider the guidance. No fixed body template is required.
 
+**Keep each guidance file focused on one coherent topic or operating concern.** Avoid accumulating unrelated rules in a single file, which degrades discovery and pulls irrelevant instructions into later work.
+
 The fixed Agent Correction collections are also owned by this curator. Root `corrections.md` remains feedback about RightMemory curation, not a collection of ordinary agent failures.
 
 ## Maintenance
