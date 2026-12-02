@@ -64,6 +64,13 @@ graph validity rules: an oversized root remains readable and accepts ordinary up
 while an over-limit maintenance result cannot publish. Maintenance leaves pending
 evidence for Update to process.
 
+Domain ceilings bound total retained text during maintenance without prescribing
+hard per-file caps. The guidance and work-skills cores keep each file focused on
+one coherent topic or case for discovery and retrieval, while maintenance
+instructions add soft per-file token prompts where per-file counts are available—
+matching ordinary Memory's structural guidance without truncating reusable skills
+or dividing Update's focus.
+
 Batch readiness and batch size serve separate purposes. Count and waiting-time
 triggers let related evidence accumulate and reduce repeated model work; size bounds
 limit each run. One shared batch record retains the evidence admitted by a trigger until

@@ -22,6 +22,8 @@ Keep user intent and result standards stable while allowing implementation detai
 
 Use `learning/experiences/` for useful work cases whose lessons remain partial or contextual. Use `learning/skills/<slug>/SKILL.md` and supporting assets for reusable skills. A skill should make its purpose and applicability easy to recognize and contain enough method, judgment, and resources to use it; no fixed body template is required.
 
+**Keep each experience file focused on one coherent work case or recurring problem area, and keep `SKILL.md` focused on the core procedure and applicability.** Split distinct cases into separate files rather than growing a catch-all log, and place bulky reference material, templates, or scripts in supporting files under the skill directory.
+
 Graph-linked `S#` instruction resources remain supported. Improve a relevant existing skill or experience before creating a duplicate, and preserve its working references when reorganizing it.
 
 Behavioral preferences and user-redirection cases belong to the guidance curator when their value concerns how agents should work generally. Preserve work-specific method and outcome evidence here. Retaining the same evidence in more than one domain should add distinct value in each.
