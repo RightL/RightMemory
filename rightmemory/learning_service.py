@@ -326,7 +326,7 @@ class LearningService:
         active = self._active(domain)
         if active is not None and self._is_finalized(active):
             # Finish a recovered publication as this call's task. The worker must
-            # observe its completion before it starts another batch's retry budget.
+            # observe its completion so the next batch starts with no failures.
             return self._finish_task(active["task_id"], from_runner=True)
         if active is None and self.coordinator.current_claim(domain) is None:
             pending = self._pending_effect_task(domain)

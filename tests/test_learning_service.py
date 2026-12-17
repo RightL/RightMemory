@@ -696,7 +696,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(result["output"], "No rule yet")
         self.assertEqual(self._git("rev-parse", "HEAD"), head)
 
-    def test_worker_recovers_publication_before_next_batch_retry_budget(self):
+    def test_worker_recovers_publication_before_retrying_the_next_batch(self):
         self._submit()
         task = self.service.begin(_executor="configured")
         self._finish_children(task)
@@ -728,7 +728,8 @@ class LearningServiceTests(IsolatedWriteTestBase):
 
         with (
             self._configured_executor(turn),
-            patch("rightmemory.curation_worker.RETRY_COOLDOWN_SECONDS", 0),
+            patch("rightmemory.curation_worker.FIRST_RETRY_DELAY", timedelta(0)),
+            patch.object(worker, "_wait_for_work", side_effect=AssertionError("unexpected retry delay")),
         ):
             self.assertEqual(worker.run(self.service), 0)
         self.assertEqual(len(calls), 2)

@@ -50,17 +50,24 @@ class CurationWorkerTests(unittest.TestCase):
         self.worker = CurationWorker(self.root)
 
     @contextmanager
-    def retry_clock(self, worker=None):
-        worker = worker or self.worker
+    def retry_clock(self, *, stop_after=None):
         clock = [datetime(2026, 10, 28, tzinfo=UTC)]
+        waits = 0
 
         def advance(deadline, observed_wake):
+            nonlocal waits
             self.assertGreater(deadline, clock[0])
-            self.assertEqual(worker.status()["next_ready_at"], deadline.isoformat())
+            self.assertEqual(self.worker.status()["next_ready_at"], deadline.isoformat())
+            waits += 1
+            if waits == stop_after:
+                state = self.worker._read()
+                state["stop"] = {"pid": state["pid"], "identity": state["identity"]}
+                self.worker._write(state)
+                return
             clock[0] = deadline
 
         with patch("rightmemory.curation_worker.datetime", wraps=datetime) as dates, \
-             patch.object(worker, "_wait_for_work", side_effect=advance):
+             patch.object(self.worker, "_wait_for_work", side_effect=advance):
             dates.now.side_effect = lambda zone: clock[0]
             yield clock
 
@@ -145,7 +152,7 @@ class CurationWorkerTests(unittest.TestCase):
         self.assertFalse(service.calls)
         self.assertFalse(self.worker.status()["live"])
 
-    def test_sync_wakes_a_future_batch_but_not_native_or_failed_work(self):
+    def test_sync_wakes_a_future_batch_but_not_native_work(self):
         waiting = {"domain": "all", "ready": False,
                    "batch_id": "waiting-batch",
                    "next_ready_at": (datetime.now(UTC) + timedelta(hours=25)).isoformat()}
@@ -156,35 +163,25 @@ class CurationWorkerTests(unittest.TestCase):
             service.return_value.notices.return_value = [waiting]
             self.assertEqual(wake_configured_curation(self.root), {"status": "started"})
             wake.assert_called_once()
-        self.worker._write({"failures": {"all": {
-            "task_id": None, "batch_id": "waiting-batch", "attempts": 2,
-            "error": "failed", "next_retry_at": None,
-        }}})
-        self.assertFalse(self.worker.has_work([waiting]))
 
-    def test_failure_budget_survives_restarts_and_new_task_gets_its_own_budget(self):
+    def test_explicit_replacement_does_not_inherit_the_daily_wait(self):
         service = FakeService()
         service.error = RuntimeError("provider unavailable")
-        with self.retry_clock():
-            self.assertEqual(self.worker.run(service), 1)
-        self.assertEqual(service.calls.count("all"), 2)
-        self.assertFalse(self.worker.has_work(service.notices()))
-        restarted = CurationWorker(self.root)
-        self.assertEqual(restarted.run(service), 1)
-        self.assertEqual(service.calls.count("all"), 2)
-        service.batch_id = "pending-evidence-added-behind-failed-task"
-        self.assertFalse(restarted.has_work(service.notices()))
-        service.task_id = "parent-explicit-retry"
-        service.error = None
-        self.assertTrue(restarted.has_work(service.notices()))
-        self.assertEqual(restarted.run(service), 0)
+        with self.retry_clock(stop_after=2) as clock:
+            self.assertEqual(self.worker.run(service), 0)
+            self.assertEqual(service.calls, ["all", "all"])
+            service.task_id = "parent-explicit-retry"
+            service.error = None
+            now = clock[0]
+            self.assertEqual(self.worker.run(service), 0)
+            self.assertEqual(clock[0], now)
         self.assertEqual(service.pending["all"], 0)
-        self.assertIsNone(restarted.status()["error"])
+        self.assertIsNone(self.worker.status()["error"])
 
     def test_explicit_wake_resets_failures_without_replacing_live_worker(self):
         self.worker._write({"pid": 123, "wake": 1, "failures": {"all": {
             "task_id": "failed", "batch_id": None, "attempts": 2,
-            "error": "provider failed", "next_retry_at": None,
+            "error": "provider failed", "next_retry_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
         }}, "error": "provider failed"})
         with patch.object(self.worker, "_live", return_value=True), patch.object(self.worker, "_start") as start:
             result = self.worker.wake(retry_failed=True)
@@ -192,7 +189,7 @@ class CurationWorkerTests(unittest.TestCase):
         start.assert_not_called()
         self.assertEqual(self.worker.status()["failures"], {})
 
-    def test_automatic_task_replacement_carries_the_retry_budget(self):
+    def test_automatic_task_replacement_preserves_the_daily_wait(self):
         service = FakeService()
         service.pending = {"all": 1}
 
@@ -202,92 +199,81 @@ class CurationWorkerTests(unittest.TestCase):
             return {"status": "retry_ready", "task_id": service.task_id, "reason": "parent context changed"}
 
         service.run = stale
-        with self.retry_clock():
-            self.assertEqual(self.worker.run(service), 1)
+        with self.retry_clock(stop_after=2) as clock:
+            self.assertEqual(self.worker.run(service), 0)
         self.assertEqual(service.calls, ["all", "all"])
-        self.assertEqual(self.worker.status()["failures"]["all"]["attempts"], 2)
-        self.assertFalse(self.worker.has_work(service.notices()))
-        self.assertEqual(CurationWorker(self.root).run(service), 1)
-        self.assertEqual(len(service.calls), 2)
+        failure = self.worker.status()["failures"]["all"]
+        self.assertEqual(failure["task_id"], service.task_id)
+        self.assertEqual(failure["attempts"], 2)
+        self.assertEqual(failure["next_retry_at"], (clock[0] + timedelta(days=1)).isoformat())
 
-    def test_normal_wake_preserves_the_failed_task_budget(self):
-        failures = {"all": {"task_id": "failed", "batch_id": None, "attempts": 2,
-                               "error": "provider failed", "next_retry_at": None}}
-        self.worker._write({"wake": 1, "failures": failures})
-        with patch.object(self.worker, "_start", return_value={"status": "started"}):
-            self.worker.wake()
-        self.assertEqual(self.worker.status()["failures"], failures)
-
-    def test_retry_cooldown_survives_restart_and_runs_at_the_boundary(self):
+    def test_daily_retry_survives_restart_and_ordinary_wake_until_the_deadline(self):
         service = FakeService()
         service.pending = {"all": 1}
         service.error = RuntimeError("temporary outage")
-        start = datetime(2026, 10, 28, tzinfo=UTC)
-        deadline = start + timedelta(seconds=3600)
-
-        def stop_at_first_wait(until, observed_wake):
-            self.assertEqual(until, deadline)
-            self.assertEqual(service.calls, ["all"])
+        with self.retry_clock(stop_after=2) as clock:
+            deadline = clock[0] + timedelta(hours=25)
+            self.assertEqual(self.worker.run(service), 0)
             failure = self.worker.status()["failures"]["all"]
-            self.assertEqual(failure["attempts"], 1)
+            self.assertEqual(failure["attempts"], 2)
             self.assertEqual(failure["next_retry_at"], deadline.isoformat())
-            self.assertEqual(self.worker.status()["next_ready_at"], deadline.isoformat())
-            state = self.worker._read()
-            state["stop"] = {"pid": state["pid"], "identity": state["identity"]}
-            self.worker._write(state)
 
-        with patch("rightmemory.curation_worker.datetime", wraps=datetime) as dates, \
-             patch.object(self.worker, "_wait_for_work", side_effect=stop_at_first_wait):
-            dates.now.return_value = start
-            self.worker.run(service)
+        service.error = None
         restarted = CurationWorker(self.root)
         self.assertTrue(restarted.has_work(service.notices()))
         clock = [deadline - timedelta(seconds=1)]
 
         def reach_boundary(seconds):
-            self.assertEqual(service.calls, ["all"])
+            self.assertEqual(service.calls, ["all", "all"])
             self.assertEqual(restarted.status()["next_ready_at"], deadline.isoformat())
             self.assertEqual(seconds, 1)
-            clock[0] += timedelta(seconds=seconds)
+            if service.batch_id == "batch-first":
+                service.batch_id = "new-evidence-behind-same-task"
+                self.assertEqual(restarted.wake()["status"], "running")
+            else:
+                clock[0] += timedelta(seconds=seconds)
 
         with patch("rightmemory.curation_worker.datetime", wraps=datetime) as dates, \
              patch("rightmemory.curation_worker.time.sleep", side_effect=reach_boundary) as sleep:
             dates.now.side_effect = lambda zone: clock[0]
-            self.assertEqual(restarted.run(service), 1)
-        sleep.assert_called_once()
-        self.assertEqual(service.calls, ["all", "all"])
+            self.assertEqual(restarted.run(service), 0)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(service.calls, ["all"] * 3)
         self.assertEqual(clock[0], deadline)
-        self.assertIsNone(restarted.status()["failures"]["all"]["next_retry_at"])
+        self.assertEqual(restarted.status()["failures"], {})
 
-    def test_new_pending_batch_does_not_inherit_exhausted_unclaimed_failure(self):
+    def test_new_pending_batch_does_not_inherit_an_unclaimed_batch_delay(self):
         service = FakeService()
         service.pending = {"all": 1}
         service.task_id = None
         service.error = RuntimeError("claim unavailable")
-        with self.retry_clock():
-            self.assertEqual(self.worker.run(service), 1)
-        self.assertFalse(self.worker.has_work(service.notices()))
-        self.assertEqual(service.calls, ["all", "all"])
-        service.batch_id = "new-session-new-evidence"
-        service.error = None
-        self.assertTrue(self.worker.has_work(service.notices()))
-        self.assertEqual(CurationWorker(self.root).run(service), 0)
+        with self.retry_clock(stop_after=2) as clock:
+            self.assertEqual(self.worker.run(service), 0)
+            self.assertEqual(service.calls, ["all", "all"])
+            service.batch_id = "new-session-new-evidence"
+            service.error = None
+            now = clock[0]
+            self.assertEqual(self.worker.run(service), 0)
+            self.assertEqual(clock[0], now)
         self.assertEqual(service.calls, ["all"] * 3)
         self.assertEqual(self.worker.status()["failures"], {})
 
-    def test_successful_retry_clears_failure(self):
+    def test_retries_after_one_hour_then_daily_until_success_without_a_wake(self):
         service = FakeService()
         service.pending = {"all": 1}
         run = service.run
+        attempts = []
 
         def transient(domain, **kwargs):
-            service.error = RuntimeError("temporary outage") if not service.calls else None
+            attempts.append(clock[0] - start)
+            service.error = RuntimeError("temporary outage") if len(attempts) <= 4 else None
             return run(domain, **kwargs)
 
         service.run = transient
-        with self.retry_clock():
+        with self.retry_clock() as clock:
+            start = clock[0]
             self.assertEqual(self.worker.run(service), 0)
-        self.assertEqual(service.calls, ["all", "all"])
+        self.assertEqual(attempts, [timedelta(hours=h) for h in (0, 1, 25, 49, 73)])
         self.assertEqual(self.worker.status()["failures"], {})
         self.assertIsNone(self.worker.status()["error"])
 
@@ -315,7 +301,7 @@ class CurationWorkerTests(unittest.TestCase):
         service.pending = {"guidance": 1}
         failures = {"all": {
             "task_id": None, "batch_id": service.batch_id, "attempts": 2,
-            "error": "failed", "next_retry_at": None,
+            "error": "failed", "next_retry_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
         }}
         self.worker._write({"failures": failures})
         with patch.object(service, "run", wraps=service.run) as run:
@@ -325,7 +311,7 @@ class CurationWorkerTests(unittest.TestCase):
         self.assertIsNone(self.worker.status()["error"])
         service.pending = {"all": 1}
         service.task_id = None
-        self.assertFalse(self.worker.has_work(service.notices()))
+        self.assertTrue(self.worker.has_work(service.notices()))
 
     def test_new_submission_during_retry_wait_runs_a_new_unclaimed_batch(self):
         service = FakeService()
@@ -345,7 +331,7 @@ class CurationWorkerTests(unittest.TestCase):
         self.assertEqual(service.calls, ["all", "all"])
         self.assertEqual(self.worker.status()["failures"], {})
 
-    def test_claim_creation_does_not_reset_the_batch_retry_budget(self):
+    def test_claim_creation_preserves_the_batch_failure_count(self):
         service = FakeService()
         service.pending = {"all": 1}
         service.task_id = None
@@ -357,13 +343,13 @@ class CurationWorkerTests(unittest.TestCase):
             raise RuntimeError("provider unavailable")
 
         service.run = claim_then_fail
-        with self.retry_clock():
-            self.assertEqual(self.worker.run(service), 1)
+        with self.retry_clock(stop_after=2) as clock:
+            self.assertEqual(self.worker.run(service), 0)
         self.assertEqual(service.calls, ["all", "all"])
         failure = self.worker.status()["failures"]["all"]
         self.assertEqual(failure["task_id"], service.task_id)
         self.assertEqual(failure["attempts"], 2)
-        self.assertFalse(self.worker.has_work(service.notices()))
+        self.assertEqual(failure["next_retry_at"], (clock[0] + timedelta(days=1)).isoformat())
 
     def test_worker_launch_uses_memory_root_to_avoid_shadow_checkout_import(self):
         shadow = self.root / "shadow-checkout"
@@ -415,13 +401,13 @@ class CurationWorkerTests(unittest.TestCase):
             self.worker.wake()
             start.assert_called_once()
 
-    def test_invalid_retry_state_does_not_reset_automatic_budget(self):
+    def test_invalid_retry_state_is_rejected(self):
         self.worker.root.mkdir(parents=True)
         (self.worker.root / "state.json").write_text('{"failures":{"all":{"attempts":-1}}}')
         with self.assertRaises(ValueError):
             self.worker.status()
 
-    def test_sync_wake_respects_native_mode_and_failed_task_budget(self):
+    def test_sync_wake_respects_native_mode_and_resumes_a_task_without_a_deadline(self):
         stamp = self.root / ".runtime/install.stamp"
         stamp.parent.mkdir(parents=True)
         stamp.write_text("mode=assistant\n")
@@ -434,8 +420,8 @@ class CurationWorkerTests(unittest.TestCase):
         service = Mock()
         service.notices.return_value = [{"domain": "all", "task_id": "t", "ready": True}]
         with patch("rightmemory.learning_service.LearningService", return_value=service), patch.object(CurationWorker, "wake") as wake:
-            self.assertIsNone(wake_configured_curation(self.root))
-            wake.assert_not_called()
+            wake_configured_curation(self.root)
+            wake.assert_called_once_with()
 
     @unittest.skipIf(os.name == "nt", "POSIX subprocess lock boundary")
     def test_stop_waits_for_the_inflight_batch_and_prevents_the_next(self):
