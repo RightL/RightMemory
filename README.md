@@ -674,12 +674,14 @@ confirm the previous worker has stopped, then use
 claim from another checkout. Replacement fences the old publication and does not
 carry over unpublished edits. One parent claim owns curation at a time, including
 single-domain maintenance; claims do not expire on a timer.
-The configured worker makes at most two automatic attempts at the same work, waiting
-one hour after the first failure. The retry time survives restarts and appears in
-worker status. A failure before a task is
-created belongs to that pending evidence, so a later submission does not inherit an
-exhausted retry budget. After resolving a failure, `curate worker wake` permits another
-attempt; a deliberate task retry gets a new attempt budget.
+
+The configured worker retries the same work one hour after the first failure and
+24 hours after each later failure, with no attempt limit. The next retry time
+survives restarts and appears in `curate worker status`. New submissions leave
+an active task's retry time unchanged. Before a task is claimed, the delay applies
+only to the pending evidence that failed. A new batch or an explicit task
+replacement starts with no failures. Use `curate worker wake` to clear the delay
+and retry immediately while keeping the current claim.
 
 Batch records, claims, processing receipts, and withdrawals are program-owned. Receipts retain
 candidate identities and hashes, not another copy of the evidence body. Completing the

@@ -83,11 +83,16 @@ proceeds without waiting for another batch to accumulate.
 ## Native and Configured Execution
 
 The shared service prepares isolated worktrees and publishes validated results for
-both executors. Configured submission wakes a bounded background worker. Native
+both executors. Configured submission wakes a single background worker. Native
 execution returns readiness to the main assistant, which delegates one parent to the
 prepared task. That parent prepares domain attempts and delegates their work in the
 shared candidate. A notice does not acquire ownership, and an interrupted active task is
 not a new delegation request.
+
+One parent claim holds up all later work, so a fixed attempt limit can leave
+curation idle long after a service recovers. The worker retries once after an
+hour, then daily. This limits how often a persistent failure can repeat model
+work while allowing recovery even when no new evidence arrives.
 
 A task retains its selected evidence across attempts. One parent claim fences
 publication, and configured execution also guards its local parent and domain workers. Claims do

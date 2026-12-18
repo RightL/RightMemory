@@ -24,8 +24,8 @@ from .platform import (
 )
 
 
-MAX_AUTOMATIC_ATTEMPTS = 2
-RETRY_COOLDOWN_SECONDS = 3600
+FIRST_RETRY_DELAY = timedelta(hours=1)
+REPEAT_RETRY_DELAY = timedelta(days=1)
 
 
 def default_executor(memory_root: Path) -> str:
@@ -76,13 +76,8 @@ class CurationWorker:
         return bool(failure.get("batch_id") and failure["batch_id"] == notice.get("batch_id"))
 
     @classmethod
-    def _blocked(cls, failure: dict | None, notice: dict) -> bool:
-        return bool(cls._failure_matches(failure, notice)
-                    and failure["attempts"] >= MAX_AUTOMATIC_ATTEMPTS)
-
-    @classmethod
     def _next_attempt_at(cls, notice: dict, failure: dict | None) -> datetime | None:
-        if notice.get("executor") == "native" or cls._blocked(failure, notice):
+        if notice.get("executor") == "native":
             return None
         if notice.get("ready"):
             deadline = datetime.now(UTC)
@@ -202,7 +197,7 @@ class CurationWorker:
                             error = result.get("reason") or f"curation returned {outcome}: {result.get('sync', '')}"
                         except Exception as exc:
                             error = f"{type(exc).__name__}: {exc}"
-                        # Carry the budget into a claim created during this attempt
+                        # Carry the failure count into a claim created during this attempt
                         # or its automatic replacement. If the task already finished,
                         # retain the attempted identity, never the next pending batch.
                         latest = next((item for item in service.notices() if item["domain"] == domain), notice)
@@ -212,15 +207,12 @@ class CurationWorker:
                             failures = state.setdefault("failures", {})
                             prior = failures.get(domain, {})
                             continued = self._failure_matches(prior, notice) or self._failure_matches(prior, attempted)
-                            attempts = prior.get("attempts", 0) if continued else 0
-                            attempts += 1
+                            attempts = prior["attempts"] + 1 if continued else 1
+                            delay = FIRST_RETRY_DELAY if attempts == 1 else REPEAT_RETRY_DELAY
                             failures[domain] = {
                                 "task_id": attempted.get("task_id"), "batch_id": attempted.get("batch_id"),
                                 "attempts": attempts, "error": error,
-                                "next_retry_at": (
-                                    (datetime.now(UTC) + timedelta(seconds=RETRY_COOLDOWN_SECONDS)).isoformat()
-                                    if attempts < MAX_AUTOMATIC_ATTEMPTS else None
-                                ),
+                                "next_retry_at": (datetime.now(UTC) + delay).isoformat(),
                             }
                             self._write(state)
                         print(f"{domain}: {error}", flush=True)
