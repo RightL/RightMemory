@@ -6,13 +6,16 @@ import math
 import os
 import uuid
 from http.client import HTTPException
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .config import EmbeddingRetrieveConfig
+from .config import DecisionRetrieveConfig, EmbeddingRetrieveConfig
+from .retrieval_decision import RetrievalDecider
 from .retrieval_index import RetrievalCorpus, RetrievalEntry, build_retrieval_corpus, search_passages, text_hash
+from .retrieve_selection import NO_STRONG_MATCH
 from .session import MemoryWriteLock, MessageSessionStore, _ensure_runtime_gitignore
 
 
@@ -111,12 +114,22 @@ class EmbeddingRetrieveResult:
 
 
 class EmbeddingRetriever:
-    def __init__(self, memory_root: Path, state_root: Path, config: EmbeddingRetrieveConfig, *, max_output_chars: int):
+    def __init__(
+        self,
+        memory_root: Path,
+        state_root: Path,
+        config: EmbeddingRetrieveConfig,
+        *,
+        max_output_chars: int,
+        decision: DecisionRetrieveConfig | None = None,
+        trace_event: Callable[..., None] | None = None,
+    ):
         self.memory_root = Path(memory_root).resolve()
         self.state_root = Path(state_root).resolve()
         self.config = config
         self.max_output_chars = max_output_chars
         self.client = EmbeddingServiceClient(config)
+        self.decision = RetrievalDecider(decision, trace_event=trace_event) if decision is not None else None
 
     def retrieve(self, query: str) -> EmbeddingRetrieveResult:
         if not query.strip():
@@ -126,6 +139,8 @@ class EmbeddingRetriever:
             with MemoryWriteLock(self.memory_root):
                 corpus = build_retrieval_corpus(self.memory_root)
             selected = self._select(query, corpus)
+            if self.decision is not None and selected:
+                selected = self.decision.filter_entries(query, selected)
             with MemoryWriteLock(self.memory_root):
                 current = build_retrieval_corpus(self.memory_root)
                 if current.fingerprint != corpus.fingerprint:
@@ -182,8 +197,10 @@ class EmbeddingRetriever:
             return vectors
 
     def _render(self, corpus: RetrievalCorpus, selected: list[RetrievalEntry]) -> EmbeddingRetrieveResult:
-        if not selected:
+        if not corpus.entries:
             return EmbeddingRetrieveResult("No searchable Memory entries are available.", (), corpus.fingerprint)
+        if not selected:
+            return EmbeddingRetrieveResult(NO_STRONG_MATCH, (), corpus.fingerprint)
         # Source order keeps facts under their original headings, as in the agent retriever.
         tree = {}
         selected_keys = {entry.key for entry in selected}

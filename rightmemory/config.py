@@ -116,6 +116,15 @@ class EmbeddingRetrieveConfig:
 
 
 @dataclass(frozen=True)
+class DecisionRetrieveConfig:
+    url: str
+    api_key: str | None = field(default=None, repr=False)
+    model: str | None = None
+    threshold: float = 0.2
+    timeout_seconds: float = 30.0
+
+
+@dataclass(frozen=True)
 class RuntimeConfig:
     role: str
     model_id: str | None = None
@@ -133,6 +142,7 @@ class RuntimeConfig:
     fresh_provider_session: bool = False
     retrieve_backend: str = "agent"
     embedding: EmbeddingRetrieveConfig | None = None
+    retrieve_decision: DecisionRetrieveConfig | None = None
     retrieve_filter: AgentCliConfig | None = None
 
     def __post_init__(self) -> None:
@@ -161,6 +171,11 @@ def load_config(role: str, memory_root: Path | None = None) -> RuntimeConfig:
                 state_root=root,
                 retrieve_backend="embedding",
                 embedding=_embedding_config(role_section.get("embedding")),
+                retrieve_decision=(
+                    _retrieve_decision_config(role_section["decision"])
+                    if "decision" in role_section
+                    else None
+                ),
                 retrieve_filter=_retrieve_filter_config(role_section["filter"]) if "filter" in role_section else None,
                 retrieve_max_output_chars=_retrieve_max_output_chars(role, role_section),
                 debug_trace=_debug_trace(data.get("debug", {})),
@@ -169,10 +184,13 @@ def load_config(role: str, memory_root: Path | None = None) -> RuntimeConfig:
             if _has_executor_config(role_section) or "agent_cli" in data:
                 fallback = _executor_runtime_config(role, data, role_section, root)
                 return replace(fallback, retrieve_backend="embedding", embedding=config.embedding,
+                               retrieve_decision=config.retrieve_decision,
                                retrieve_filter=config.retrieve_filter)
             return config
         if "embedding" in role_section:
             raise ValueError('[retrieve.embedding] requires backend = "embedding"')
+        if "decision" in role_section:
+            raise ValueError('[retrieve.decision] requires backend = "embedding"')
         if "filter" in role_section:
             raise ValueError('[retrieve.filter] requires backend = "embedding"')
     return _executor_runtime_config(role, data, role_section, root)
@@ -411,7 +429,7 @@ def _allowed_role_keys(role: str) -> set[str]:
     if role == "pruner":
         allowed.update({"generation_commits", "revival_grace_checkpoints"})
     if role == "retrieve":
-        allowed.update({"max_output_chars", "backend", "embedding", "filter"})
+        allowed.update({"max_output_chars", "backend", "embedding", "decision", "filter"})
     return allowed
 
 
@@ -433,12 +451,11 @@ def _retrieve_filter_config(value: object) -> AgentCliConfig:
     return AgentCliConfig(provider="codex", model=model.strip(), reasoning_effort=effort.strip())
 
 
-def _embedding_config(value: object) -> EmbeddingRetrieveConfig:
-    context = "[retrieve.embedding]"
-    if not isinstance(value, dict):
-        raise ValueError(f"{context} must be a TOML table")
-    _reject_unknown_keys(value, {"url", "api_key", "candidate_count", "result_count", "timeout_seconds"}, context)
-    url = _required_string(value, "url").rstrip("/")
+def _service_url(data: dict[str, object], context: str) -> str:
+    value = data.get("url")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{context}.url must be a non-empty string")
+    url = value.strip().rstrip("/")
     parsed = urlsplit(url)
     if (parsed.scheme not in {"http", "https"} or not parsed.hostname
             or parsed.username or parsed.password or parsed.query or parsed.fragment):
@@ -447,13 +464,50 @@ def _embedding_config(value: object) -> EmbeddingRetrieveConfig:
         parsed.port
     except ValueError as exc:
         raise ValueError(f"{context}.url has an invalid port") from exc
+    return url
+
+
+def _optional_table_string(data: dict[str, object], key: str, context: str) -> str | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{context}.{key} must be a non-empty string when set")
+    return value.strip()
+
+
+def _retrieve_decision_config(value: object) -> DecisionRetrieveConfig:
+    context = "[retrieve.decision]"
+    if not isinstance(value, dict):
+        raise ValueError(f"{context} must be a TOML table")
+    _reject_unknown_keys(value, {"url", "api_key", "model", "threshold", "timeout_seconds"}, context)
+    url = _service_url(value, context)
+    raw_threshold = value.get("threshold", 0.2)
+    if (isinstance(raw_threshold, bool) or not isinstance(raw_threshold, (int, float))
+            or not math.isfinite(raw_threshold) or raw_threshold <= 0.0 or raw_threshold > 1.0):
+        raise ValueError(f"{context}.threshold must be a number in (0, 1]")
+    return DecisionRetrieveConfig(
+        url=url,
+        api_key=_optional_table_string(value, "api_key", context),
+        model=_optional_table_string(value, "model", context),
+        threshold=float(raw_threshold),
+        timeout_seconds=_positive_number(value, "timeout_seconds", 30.0, context),
+    )
+
+
+def _embedding_config(value: object) -> EmbeddingRetrieveConfig:
+    context = "[retrieve.embedding]"
+    if not isinstance(value, dict):
+        raise ValueError(f"{context} must be a TOML table")
+    _reject_unknown_keys(value, {"url", "api_key", "candidate_count", "result_count", "timeout_seconds"}, context)
+    url = _service_url(value, context)
     candidates = _positive_integer(value, "candidate_count", 40, context)
     results = _positive_integer(value, "result_count", 10, context)
     if results > candidates:
         raise ValueError(f"{context} requires result_count <= candidate_count")
     return EmbeddingRetrieveConfig(
         url=url,
-        api_key=_optional_string(value, "api_key"),
+        api_key=_optional_table_string(value, "api_key", context),
         candidate_count=candidates,
         result_count=results,
         timeout_seconds=_positive_number(value, "timeout_seconds", 60.0, context),

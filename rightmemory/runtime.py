@@ -157,6 +157,8 @@ class RightMemoryRuntime:
         self._curation_task_id = curation_task_id
         if config.retrieve_backend not in {"agent", "embedding"}:
             raise ValueError(f"unsupported retrieval backend: {config.retrieve_backend}")
+        if config.retrieve_decision is not None and config.retrieve_backend != "embedding":
+            raise ValueError("retrieval decision filtering requires the embedding backend")
         if config.retrieve_filter is not None and config.retrieve_backend != "embedding":
             raise ValueError("retrieval filtering requires the embedding backend")
         self._embedding_retriever = None
@@ -168,6 +170,8 @@ class RightMemoryRuntime:
             self._embedding_retriever = EmbeddingRetriever(
                 config.memory_root, config.state_root, config.embedding,
                 max_output_chars=config.retrieve_max_output_chars,
+                decision=config.retrieve_decision,
+                trace_event=self._trace,
             )
         self.tools = MemoryTools(config.memory_root, role=config.role)
         self.sessions = MessageSessionStore(config.state_root, config.role)
@@ -585,6 +589,7 @@ class RightMemoryRuntime:
     ) -> str:
         assert self._embedding_retriever is not None
         from .embedding_retrieval import EmbeddingServiceError
+        from .retrieval_decision import DecisionServiceError
 
         # Separate bookkeeping leaves the existing retriever's conversation and coverage intact.
         with MessageSessionStore(self.config.state_root, "retrieve-embedding").locked(session_id) as session:
@@ -595,13 +600,19 @@ class RightMemoryRuntime:
                 try:
                     retrieval_started = time.perf_counter()
                     result = self._embedding_retriever.retrieve(message)
-                except EmbeddingServiceError:
+                except (EmbeddingServiceError, DecisionServiceError) as exc:
                     if self.config.agent_cli is None and self.config.model_id is None:
                         raise
+                    is_decision = isinstance(exc, DecisionServiceError)
                     logging.getLogger(__name__).warning(
-                        "Embedding service failed; using the configured agent retriever for this query"
+                        "%s failed; using the configured agent retriever for this query",
+                        "Decision service" if is_decision else "Embedding service",
                     )
-                    self._trace("embedding_retrieval_fallback", backend="agent")
+                    self._trace(
+                        "embedding_retrieval_fallback",
+                        backend="agent",
+                        reason="decision_service_error" if is_decision else "embedding_service_error",
+                    )
                     return self._run_retrieve_fallback(session_id, message, include_returned=include_returned)
                 self._trace("embedding_retrieval_finished", result_count=len(result.entries),
                             duration_ms=(time.perf_counter() - retrieval_started) * 1000,
@@ -637,7 +648,13 @@ class RightMemoryRuntime:
             return output
 
     def _run_retrieve_fallback(self, session_id: str, message: str, *, include_returned: bool) -> str:
-        config = replace(self.config, retrieve_backend="agent", embedding=None, retrieve_filter=None)
+        config = replace(
+            self.config,
+            retrieve_backend="agent",
+            embedding=None,
+            retrieve_decision=None,
+            retrieve_filter=None,
+        )
         fallback = RightMemoryRuntime(config, codex_runner=self._codex_runner)
         fallback._active_trace = self._active_trace
         try:
