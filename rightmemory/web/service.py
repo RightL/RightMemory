@@ -593,6 +593,13 @@ def _role_settings(role: str, memory_root: Path) -> dict[str, Any]:
             "result_count": config.embedding.result_count,
             "api_key": "configured" if config.embedding.api_key else "not configured",
         }
+        if config.retrieve_decision is not None:
+            executor["decision"] = {
+                "url": config.retrieve_decision.url,
+                "model": config.retrieve_decision.model,
+                "threshold": config.retrieve_decision.threshold,
+                "api_key": "configured" if config.retrieve_decision.api_key else "not configured",
+            }
     elif config.runtime_mode == "standalone":
         executor = {
             "mode": "standalone",

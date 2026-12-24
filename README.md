@@ -785,7 +785,7 @@ Configure `[sync-reconciler.model]` or `[sync-reconciler.agent_cli]` only if syn
 
 ### Embedding Retrieval
 
-Embedding retrieval is an optional alternative to the agent-based retriever in either installation mode. One complete query goes to the selected embedding model, **Nemotron 3 Embed 1B** (the default) or **Jina Embeddings v5 Text Nano Retrieval**, which selects forty source entries; **Jina reranker v3.5** ranks those candidates and selects up to ten. There is no relevance-score cutoff. An optional Codex filter reads those results against the query and returns useful context in natural language. Without the filter, the original selected entries are returned for the calling agent to judge.
+Embedding retrieval is an optional alternative to the agent-based retriever in either installation mode. One complete query goes to the selected embedding model, **Nemotron 3 Embed 1B** (the default) or **Jina Embeddings v5 Text Nano Retrieval**, which selects forty source entries; **Jina reranker v3.5** ranks those candidates and selects up to ten without a reranker score cutoff. An optional System One decision stage (`[retrieve.decision]`) evaluates each ranked candidate independently against the query, dropping unhelpful entries and returning `no strong match` when none pass. An optional Codex filter (`[retrieve.filter]`, off by default) can additionally read the kept source material and synthesize natural-language context. Without the Codex filter, the kept original entries are returned for the calling agent to judge.
 
 Add these retrieval settings, keeping the existing `[retrieve.agent_cli]` or `[retrieve.model]` table as the fallback:
 
@@ -800,20 +800,31 @@ candidate_count = 40
 result_count = 10
 timeout_seconds = 60
 
+[retrieve.decision]
+url = "http://127.0.0.1:8788"
+threshold = 0.2
+timeout_seconds = 30
+```
+
+The same `rightmemory retrieve --session <id> "<complete need>"` command and `rightmemory_retrieve(session_id, need)` MCP tool work with this setting. Writer and other role settings remain independent. The default backend is `agent`.
+
+The optional `[retrieve.decision]` table connects to any HTTP service implementing the System One `POST /v1/systemone` endpoint (passing a base URL appends `/v1/systemone`; an explicit `.../v1/systemone` URL is used as given). It accepts `url`, optional `api_key` (sent as a Bearer token), optional `model`, `threshold` in `(0, 1]` (default `0.2`), and `timeout_seconds` (default `30`). Each ranked candidate is judged independently on its full source entry text (preserving parent context, pending status, and `MQ#` pointers), keeping candidates whose probability meets `threshold`. When no candidate passes, retrieval returns `no strong match` and skips `[retrieve.filter]` if enabled.
+
+The optional `[retrieve.filter]` table (omitted by default) enables natural-language filtering through the installed Codex SDK and existing Codex login:
+
+```toml
 [retrieve.filter]
 model = "gpt-6-luna"
 reasoning_effort = "low"
 ```
 
-The same `rightmemory retrieve --session <id> "<complete need>"` command and `rightmemory_retrieve(session_id, need)` MCP tool work with this setting. Writer and other role settings remain independent. The default backend is `agent`.
-
-The optional `[retrieve.filter]` table enables filtering through the installed Codex SDK and existing Codex login. Its defaults are `gpt-6-luna` and `low`; omit the table for unfiltered retrieval. Each filter call receives the complete query and selected source material, combines relevant information, and preserves conditions and uncertainty. Its final reply is ordinary language, without a selection-ID or JSON contract. The filter adds one model call; debug traces separate retrieval and filtering time and record input/output sizes. An empty corpus skips the filter. Filter errors and oversized replies are reported rather than silently returning unfiltered material.
+Its defaults are `gpt-6-luna` and `low`; omit the table to return original entries directly without an extra LLM turn. Each filter call receives the complete query and kept source material, combines relevant information, and preserves conditions and uncertainty. Its final reply is ordinary language, without a selection-ID or JSON contract. The filter adds one model call; debug traces separate retrieval, decision, and filtering time and record candidate and output sizes. An empty corpus or zero-match decision result skips the filter. Filter errors and oversized replies are reported rather than silently returning unfiltered material.
 
 Filter conversations are fresh, ephemeral Codex threads: they stay in memory and are not persisted as chats. Each call uses a temporary empty working directory, omits project documents and the automatic skills catalog, and explicitly disables every configured MCP server. Per-thread settings also disable delegation, optional environment and permission instructions, and optional tools. The filter inherits other Codex feature settings, including `features.respect_system_proxy`. Codex can still supply global user instructions and host tool definitions, so this is not a guaranteed context-free or tool-free model call. These settings apply to the filter without changing the user's global Codex configuration.
 
 Completion or failure releases the thread subscription and closes the connection; no filter conversation is resumed, forked, archived, or retained for later deletion. The normal agent retriever's session mappings and cleanup policy remain independent.
 
-If the service cannot connect, times out, or returns an error or invalid response, retrieval sends the same query to the configured agent retriever. The existing `[retrieve.agent_cli]` or `[retrieve.model]` settings supply that fallback; a global `[agent_cli]` provider also works. The fallback retains its normal session, rendering, and output rules, including its usual latency and token cost; the embedding filter does not run on this path. The embedding ten-entry limit does not apply to fallback output. A warning records the fallback, with an event in the debug trace when enabled. Every subsequent query tries embedding retrieval again. Without agent settings, service failures are reported directly. Invalid Memory, source consistency failures, and local output-limit errors remain visible rather than triggering fallback.
+If the embedding or decision service cannot connect, times out, or returns an error or invalid response, retrieval sends the same query to the configured agent retriever rather than returning unfiltered candidates. The existing `[retrieve.agent_cli]` or `[retrieve.model]` settings supply that fallback; a global `[agent_cli]` provider also works. The fallback retains its normal session, rendering, and output rules, including its usual latency and token cost; neither decision gating nor the embedding filter runs on this path. The embedding ten-entry limit does not apply to fallback output. A warning records the fallback, with an event in the debug trace when enabled. Every subsequent query tries embedding retrieval again. Without agent settings, service failures are reported directly. Invalid Memory, source consistency failures, and local output-limit errors remain visible rather than triggering fallback.
 
 The source index comes from the canonical graph, including F# details, Pursuit context, both Agent Correction collections, valid mirrored MF# imports and their backing resources, and current pending submissions. Pending submissions retain their unsettled status. Local MQ# relationship context is searchable; live provider questions retain the separate `shared-view ask` command. Unsafe or invalid referenced sources fail retrieval instead of disappearing silently.
 
