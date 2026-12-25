@@ -8,6 +8,8 @@ from typing import Any, Literal, Protocol
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent
 
+from .curation_history import history_search_description
+
 
 class CurationBackend(Protocol):
     def submit(self, session_id: str, evidence: str, request_id: str | None = None, *, executor: str = "native") -> dict[str, Any]: ...
@@ -17,6 +19,7 @@ class CurationBackend(Protocol):
     def complete_child(self, task_id: str, domain: str, attempt: str, *, output: str = "") -> dict[str, Any]: ...
     def status(self, task_id: str | None = None) -> dict[str, Any]: ...
     def count(self, domain: str, task_id: str | None = None) -> dict[str, Any]: ...
+    def search_past_candidates(self, task_id: str, need: str, limit: int = 10, offset: int = 0) -> dict[str, Any]: ...
     def withdraw(self, candidate_id: str) -> dict[str, Any]: ...
 
 
@@ -28,6 +31,13 @@ does not write a rule, a skill, or a Memory graph entry.
 
 Make clear what useful difference the evidence could make to future work beyond
 what the request and available project context already provide.
+
+Pay attention to how the user works and what matters to them.
+Their habits, preferences, and priorities can emerge through subtle
+choices, the details they notice, the questions they return to,
+and the trade-offs they make.
+Preserve the circumstances and the user's response together.
+Some patterns only become apparent across many interactions.
 
 For work evidence, consider what the user was trying to accomplish and how the experience
 could let a future agent repeat meaningful work with much less help from the user. Preserve the
@@ -89,7 +99,11 @@ def register_curation_tools(
     def count(domain: Literal["memory", "guidance", "skills"], task_id: str | None = None) -> CallToolResult:
         return _invoke(lambda: selected().count(domain, task_id))
 
-    @server.tool(name="rightmemory_withdraw_candidate", description="Withdraw a pending candidate by identity. This prevents further processing; it does not undo already published domain conclusions.", structured_output=False)
+    @server.tool(name="rightmemory_search_past_candidates", description=history_search_description(memory_root), structured_output=False)
+    def search_past_candidates(task_id: str, need: str, limit: int = 10, offset: int = 0) -> CallToolResult:
+        return _invoke(lambda: selected().search_past_candidates(task_id, need, limit, offset))
+
+    @server.tool(name="rightmemory_withdraw_candidate", description="Withdraw an unclaimed or processed candidate by ID to exclude it from future updates. Published conclusions remain unchanged.", structured_output=False)
     def withdraw(candidate_id: str) -> CallToolResult:
         return _invoke(lambda: selected().withdraw(candidate_id))
 

@@ -88,6 +88,13 @@ class CurationBatchConfig:
 
 
 @dataclass(frozen=True)
+class CurationHistoryConfig:
+    recent_candidates: int = 50
+    max_candidates: int = 150
+    max_age_days: int = 90
+
+
+@dataclass(frozen=True)
 class CurationTokenLimits:
     memory: int = 16_000
     guidance: int = 4_000
@@ -346,17 +353,44 @@ def load_sync_config(memory_root: Path | None = None) -> SyncConfig:
     return _sync_config(data.get("sync", {}), memory_root=root)
 
 
-def load_curation_batch_config(memory_root: Path | None = None) -> CurationBatchConfig:
+def _curation_section(memory_root: Path | None) -> dict[str, object]:
     root = _active_memory_root(memory_root)
     data = _load_raw_config(memory_root)
-    if not root.exists():
+    if not root.is_dir():
         raise FileNotFoundError(f"RightMemory memory root does not exist: {root}")
     _reject_unknown_keys(data, _top_level_keys(), "top-level")
     section = data.get("curation", {})
     if not isinstance(section, dict):
         raise ValueError("[curation] must be a TOML table")
-    _reject_unknown_keys(section, {"batch", "token_limits"}, "[curation]")
-    batch = section.get("batch", {})
+    _reject_unknown_keys(section, {"batch", "token_limits", "history"}, "[curation]")
+    return section
+
+
+def load_curation_history_config(memory_root: Path) -> CurationHistoryConfig:
+    history = _curation_section(memory_root).get("history", {})
+    if not isinstance(history, dict):
+        raise ValueError("[curation.history] must be a TOML table")
+    defaults = vars(CurationHistoryConfig())
+    _reject_unknown_keys(history, set(defaults), "[curation.history]")
+    values = {**defaults, **history}
+    for key, value in values.items():
+        minimum = 0 if key == "max_candidates" else 1
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"[curation.history].{key} must be an integer of at least {minimum}")
+    return CurationHistoryConfig(**values)
+
+
+def history_embedding_config(memory_root: Path) -> EmbeddingRetrieveConfig | None:
+    """Use the existing embedding endpoint without requiring a retrieval agent."""
+    retrieve = _role_section(_load_raw_config(memory_root), "retrieve")
+    if retrieve.get("backend") == "embedding":
+        return _embedding_config(retrieve.get("embedding"))
+    return None
+
+
+def load_curation_batch_config(memory_root: Path | None = None) -> CurationBatchConfig:
+    root = _active_memory_root(memory_root)
+    batch = _curation_section(memory_root).get("batch", {})
     if not isinstance(batch, dict):
         raise ValueError("[curation.batch] must be a TOML table")
     _reject_unknown_keys(
@@ -373,16 +407,7 @@ def load_curation_batch_config(memory_root: Path | None = None) -> CurationBatch
 
 
 def load_curation_token_limits(memory_root: Path | None = None) -> CurationTokenLimits:
-    root = _active_memory_root(memory_root)
-    data = _load_raw_config(memory_root)
-    if not root.is_dir():
-        raise FileNotFoundError(f"RightMemory memory root does not exist: {root}")
-    _reject_unknown_keys(data, _top_level_keys(), "top-level")
-    section = data.get("curation", {})
-    if not isinstance(section, dict):
-        raise ValueError("[curation] must be a TOML table")
-    _reject_unknown_keys(section, {"batch", "token_limits"}, "[curation]")
-    limits = section.get("token_limits", {})
+    limits = _curation_section(memory_root).get("token_limits", {})
     if not isinstance(limits, dict):
         raise ValueError("[curation.token_limits] must be a TOML table")
     _reject_unknown_keys(limits, {"memory", "guidance", "skills"}, "[curation.token_limits]")

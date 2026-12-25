@@ -44,6 +44,9 @@ class Backend:
     def count(self, domain, task_id=None):
         return self._record("count", domain, task_id)
 
+    def search_past_candidates(self, task_id, need, limit, offset):
+        return self._record("history", task_id, need, limit, offset)
+
 
 class CurationMcpTests(unittest.TestCase):
     def _server(self):
@@ -62,6 +65,7 @@ class CurationMcpTests(unittest.TestCase):
             "rightmemory_submit", "rightmemory_begin_curation",
             "rightmemory_complete_curation", "rightmemory_curation_status",
             "rightmemory_count_curation_tokens", "rightmemory_withdraw_candidate",
+            "rightmemory_search_past_candidates",
             "rightmemory_begin_curation_worker", "rightmemory_complete_curation_worker",
         }
         self.assertEqual(asyncio.run(names()), expected)
@@ -83,6 +87,7 @@ class CurationMcpTests(unittest.TestCase):
             ("rightmemory_curation_status", {}, ("status", None)),
             ("rightmemory_count_curation_tokens", {"domain": "memory"}, ("count", "memory", None)),
             ("rightmemory_count_curation_tokens", {"domain": "skills", "task_id": "task"}, ("count", "skills", "task")),
+            ("rightmemory_search_past_candidates", {"task_id": "task", "need": "orchards"}, ("history", "task", "orchards", 10, 0)),
         ]
 
         async def exercise():

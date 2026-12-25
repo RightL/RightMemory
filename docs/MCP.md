@@ -52,7 +52,14 @@ Configured submission wakes the curation worker. Successful ordinary submission 
 
 Native assistant MCP also exposes `rightmemory_begin_curation` and `rightmemory_complete_curation` for the parent task. Update selects all three domains. Maintain can select all three or a single domain. Use `rightmemory_begin_curation_worker` to prepare each selected domain in the shared worktree. Record its result with `rightmemory_complete_curation_worker`, using the task ID, domain, and attempt returned by preparation. The parent reviews the combined result, commits any changes, and calls `rightmemory_complete_curation` to publish it.
 
-`rightmemory_curation_status` reports readiness and existing tasks, and `rightmemory_withdraw_candidate` withdraws pending evidence. `rightmemory_count_curation_tokens` takes a domain and an optional task ID to measure retained text against the active root's maintenance limit. Updates have no token cap. Responses retain readiness and active-task notices for native delegation. After interruption, inspect the same task and retry its completion. An `effects_pending` notice requires completion recovery without another model turn. Configured execution uses the CLI's `rightmemory curate run` for the parent task and `rightmemory curate worker-run` for a domain contribution.
+`rightmemory_curation_status` reports readiness and existing tasks, and `rightmemory_withdraw_candidate` stops unclaimed work or excludes a processed submission from future history lookups. `rightmemory_count_curation_tokens` takes a domain and an optional task ID to measure retained text against the active root's maintenance limit. Updates have no token cap. Responses retain readiness and active-task notices for native delegation. After interruption, inspect the same task and retry its completion. An `effects_pending` notice requires completion recovery without another model turn. Configured execution uses the CLI's `rightmemory curate run` for the parent task and `rightmemory curate worker-run` for a domain contribution.
+
+During an active Update, native curators can call
+`rightmemory_search_past_candidates(task_id, need, limit=10, offset=0)` to
+compare the batch with older observations beyond the recent examples supplied
+automatically. To read a longer record, use its ID as `need` and pass
+`next_offset` as `offset`. The same [history limits](../README.md#curation-execution-and-recovery)
+apply to searches and ID lookups. Ordinary MCP exposes no history tool.
 
 ## Scope
 

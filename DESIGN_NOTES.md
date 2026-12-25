@@ -27,9 +27,23 @@ Capture and generalization have different thresholds. Useful circumstances or pa
 work experience may deserve retention without becoming a broad rule or polished skill.
 Curators preserve that value in ordinary context, guidance cases, or experience files.
 Pending evidence is retrievable while it awaits processing. Once all three domains
-finish, the program removes the raw candidate from current state rather than growing a
-second history collection. Processing receipts retain identities and hashes; Git keeps
-its existing history.
+finish, the program removes the raw candidate from current state. Processing
+receipts retain identities and hashes. Git retains the earlier evidence.
+
+The value of an observation may become clear only after a similar choice or an
+exception occurs. Update supplies recent observations automatically so curators can
+notice a comparison they might never have thought to search for. A focused query
+can then reach further back without repeating those same observations. Age limits
+reduce exposure to outdated circumstances and a count limit bounds high-volume roots.
+Both apply before ranking, including for direct reads by ID. The window is scoped
+to the update's Git ancestry and checked against all three processing receipts.
+Each curator sees the same recent evidence so it can notice patterns independently.
+Within a process the curators reuse a verified window while the task, eligible
+receipts, and limits match. A withdrawal changes eligibility. Each read still
+checks the live claim and age cutoff.
+Reviewing the same observation again adds no independent support. Only new
+submissions can trigger a batch or receive processing receipts. Ordinary Retrieve
+and requested maintenance never use the history window.
 
 Update and Maintain share the same domain intent and publication boundary. Update
 starts from a bounded candidate batch. Maintain reassesses related records as a

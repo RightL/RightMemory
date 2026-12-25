@@ -268,7 +268,7 @@ class LearningCoordinator:
             raise LearningUnavailable("claim release lost repeated Git publication races")
 
     def withdraw(self, candidate_id: str) -> str:
-        """Stop unclaimed work; this never undoes an already curated consequence."""
+        """Exclude evidence from future updates without undoing published conclusions."""
         with self._locked():
             self._synchronize()
             for _attempt in range(_PUSH_ATTEMPTS):
