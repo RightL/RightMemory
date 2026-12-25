@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .config import history_embedding_config, load_curation_history_config
@@ -19,11 +18,24 @@ class CandidateHistory:
     @classmethod
     def load(cls, root: Path, claim: LearningClaim) -> CandidateHistory:
         config = load_curation_history_config(root)
-        now = datetime.now(UTC)
+        if config.max_candidates == 0:
+            return cls([], [])
         candidates = processed_learning_candidates(
-            root, claim, since=now - timedelta(days=config.max_age_days), until=now, limit=config.max_candidates,
+            root, claim, max_age_days=config.max_age_days, limit=config.max_candidates,
         )
         return cls(candidates[:config.recent_candidates], candidates[config.recent_candidates:])
+
+    def recent_rows(self, current: list[dict]) -> list[list]:
+        """Keep session relationships, with full IDs only when needed to page."""
+        sessions = {item["session_id"]: item["session_id"] for item in current}
+        rows = []
+        for item in history_rows(self.recent):
+            session = sessions.setdefault(item["session_id"], len(sessions) + 1)
+            row = [item["submitted_at"][:10], session, item["evidence"]]
+            if "next_offset" in item:
+                row.extend((item["candidate_id"], item["next_offset"]))
+            rows.append(row)
+        return rows
 
     def search(self, root: Path, need: str, limit: int = 10, offset: int = 0) -> dict:
         if not isinstance(need, str) or not need.strip():

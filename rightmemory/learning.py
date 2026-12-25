@@ -8,7 +8,8 @@ import stat
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from .git_storage import (
@@ -186,18 +187,32 @@ def list_learning_candidates(
 
 
 def processed_learning_candidates(
-    root: Path, claim: LearningClaim, *, since: datetime, until: datetime, limit: int,
+    root: Path, claim: LearningClaim, *, max_age_days: int, limit: int,
 ) -> list[LearningCandidate]:
     """Recover completed evidence from this update's ancestry, newest submission first."""
     state = _require_state(root)
     if claim.mode != "update" or claim != state.claims.get(claim.domain):
         raise ValueError("history requires the current update claim")
-    eligible = {
-        key: receipt for key, receipt in state.receipts["memory"].items()
+    receipts = frozenset(
+        receipt for key, receipt in state.receipts["memory"].items()
         if key not in state.withdrawn and _fully_processed(state, receipt)
-    }
-    if not eligible:
+    )
+    if not receipts or not limit:
         return []
+    window = _processed_window(root, claim, receipts, max_age_days, limit)
+    # A long-running task can cross the age boundary after the first read.
+    since = datetime.now(UTC) - timedelta(days=max_age_days)
+    return [item for item in window if datetime.fromisoformat(item.submitted_at) >= since]
+
+
+@lru_cache(maxsize=1)
+def _processed_window(
+    root: Path, claim: LearningClaim, receipts: frozenset[_Receipt], max_age_days: int, limit: int,
+) -> tuple[LearningCandidate, ...]:
+    """Reuse one Git scan across curators. A withdrawal changes the eligible receipts."""
+    eligible = {item.candidate_id: item for item in receipts}
+    until = datetime.now(UTC)
+    since = until - timedelta(days=max_age_days)
     # Each retirement deletes the source. Read its preimage, including retirements
     # on merged branches, without searching unrelated refs or keeping a second store.
     log = _git(
@@ -222,7 +237,7 @@ def processed_learning_candidates(
         # Processing order can differ from submission order across sessions.
         history.sort(key=lambda c: (datetime.fromisoformat(c.submitted_at), c.candidate_id), reverse=True)
         del history[limit:]
-    return history
+    return tuple(history)
 
 
 def record_learning_processed(
@@ -292,7 +307,7 @@ def retire_processed_learning(root: Path) -> tuple[Path, ...]:
 
 
 def withdraw_learning_candidate(root: Path, candidate_id: str) -> tuple[Path, ...]:
-    """Withdraw unclaimed evidence; the caller owns the Git transaction."""
+    """Exclude unclaimed or previously processed evidence from future curation."""
     _require_candidate_id(candidate_id)
     root = Path(root)
     state = _require_state(root)
@@ -302,11 +317,13 @@ def withdraw_learning_candidate(root: Path, candidate_id: str) -> tuple[Path, ..
         return retire_processed_learning(root)
     candidate = state.candidates.get(candidate_id)
     if candidate is None:
-        if any(candidate_id in receipts for receipts in state.receipts.values()):
-            return ()
-        raise ValueError(f"unknown learning candidate: {candidate_id}")
+        receipt = state.receipts["memory"].get(candidate_id)
+        if receipt is None or not _fully_processed(state, receipt):
+            raise ValueError(f"unknown learning candidate: {candidate_id}")
+    else:
+        receipt = _Receipt.from_candidate(candidate)
     relative = _withdrawn_path(candidate_id)
-    _write_json(root, relative, vars(_Receipt.from_candidate(candidate)))
+    _write_json(root, relative, vars(receipt))
     return (root / relative, *retire_processed_learning(root))
 
 

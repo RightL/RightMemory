@@ -2,11 +2,13 @@ import io
 import json
 from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 from rightmemory.curation_cli import main as curate_main
 from rightmemory.curation_history import CandidateHistory, history_rows
 from rightmemory.embedding_retrieval import EmbeddingServiceError
+from rightmemory.git_storage import git_blobs
 from rightmemory.learning import (
     LEARNING_DOMAINS, LearningCandidate, _candidate_data, _candidate_id, _sha256,
     list_learning_candidates, record_learning_processed, withdraw_learning_candidate,
@@ -111,6 +113,54 @@ class CurationHistoryTests(IsolatedWriteTestBase):
         for candidate in (withdrawn, expired, future):
             with self.assertRaises(ValueError):
                 self.service.search_past_candidates(task, candidate.candidate_id)
+
+    def test_processed_withdrawal_invalidates_history_across_services(self):
+        item, other = self._seed([(timedelta(hours=i), f"Rail register {i}") for i in (1, 2)])
+        self._retire([item, other])
+        with patch("rightmemory.learning.git_blobs", wraps=git_blobs) as blobs:
+            task = self._start()
+            service = LearningService(self.root)
+            service.begin_child(task, "memory")
+            self.assertTrue(service.search_past_candidates(task, item.candidate_id)["matches"])
+            self.assertEqual(blobs.call_count, 1)
+        self.assertEqual(self.service.withdraw(item.candidate_id)["status"], "withdrawn")
+        with self.assertRaises(ValueError):
+            service.search_past_candidates(task, item.candidate_id)
+        self.assertTrue(service.search_past_candidates(task, other.candidate_id)["matches"])
+        self._finish(task)
+        self.assertEqual(self.service.submit(item.session_id, item.evidence)["status"], "withdrawn")
+
+    def test_disabled_history_skips_git_and_blocks_lookup(self):
+        item, = self._seed([(timedelta(hours=1), "Imported catalog")])
+        self._retire([item])
+        with self.config.open("a", encoding="utf-8") as stream:
+            stream.write("[curation.history]\nmax_candidates=0\n")
+        with patch("rightmemory.learning.git_blobs", side_effect=AssertionError("history read")):
+            task = self._start()
+            self.assertEqual(self.service.search_past_candidates(task, "catalog")["matches"], [])
+            with self.assertRaises(ValueError):
+                self.service.search_past_candidates(task, item.candidate_id)
+            self._finish(task)
+
+    def test_missing_historical_object_does_not_block_new_work(self):
+        self._retire(self._seed([(timedelta(hours=1), "Previous inventory")]))
+        with (
+            patch("rightmemory.learning.git_blobs", side_effect=RuntimeError("missing object")),
+            self.assertLogs("rightmemory.learning_service", level="WARNING"),
+        ):
+            task = self._start()
+            self._finish(task)
+        self.assertFalse(list_learning_candidates(self.root))
+        self.assertIsNone(self.service.coordinator.current_claim("all"))
+
+    def test_worker_preparation_failure_can_be_retried(self):
+        task = self._start()
+        with patch("rightmemory.prompt.build_cli_agent_instructions", side_effect=OSError("unavailable")):
+            with self.assertRaises(OSError):
+                self.service.begin_child(task, "memory")
+        child = self.service.begin_child(task, "memory")
+        self.assertTrue(Path(child["instructions_file"]).is_file())
+        self._finish(task)
 
     def test_real_completion_paging_cli_and_task_lifetime(self):
         evidence = "Ω" * 25_000

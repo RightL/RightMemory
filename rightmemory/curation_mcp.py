@@ -101,7 +101,7 @@ def register_curation_tools(
     def search_past_candidates(task_id: str, need: str, limit: int = 10, offset: int = 0) -> CallToolResult:
         return _invoke(lambda: selected().search_past_candidates(task_id, need, limit, offset))
 
-    @server.tool(name="rightmemory_withdraw_candidate", description="Withdraw a pending candidate by identity. This prevents further processing; it does not undo already published domain conclusions.", structured_output=False)
+    @server.tool(name="rightmemory_withdraw_candidate", description="Withdraw an unclaimed or processed candidate by ID to exclude it from future updates. Published conclusions remain unchanged.", structured_output=False)
     def withdraw(candidate_id: str) -> CallToolResult:
         return _invoke(lambda: selected().withdraw(candidate_id))
 

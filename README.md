@@ -544,9 +544,10 @@ rightmemory insight chat
 
 Submission uses the executor selected by installation: assistant mode is native;
 internal modes are configured. `--executor native|configured` makes this explicit.
-Reuse `--request-id` and identical evidence for an interrupted submission. A withdrawal
-prevents further processing of a pending candidate; it does not undo conclusions
-already published by a curator.
+Reuse `--request-id` and identical evidence for an interrupted submission.
+Withdraw an unclaimed candidate to stop processing, or a processed candidate
+to exclude it from future history lookups. A withdrawal leaves published
+conclusions and context already delivered to a curator unchanged.
 
 For machine callers:
 
@@ -663,8 +664,9 @@ and devices. Submissions arriving later wait for their own count or time trigger
 The parent and domain curators also see up to 50 recent processed submissions.
 This lets them recognize patterns across interactions, including choices that
 meant little in isolation. The window contains the newest 150 processed candidates
-submitted in the last 90 days, including the 50 shown automatically. All three
-history settings take positive integers. The window applies to one memory root.
+submitted in the last 90 days, including the 50 shown automatically. Set
+`max_candidates = 0` to turn off both automatic history and history search.
+Otherwise use positive integers. The window applies to one memory root.
 Use separate roots for separate users' histories.
 
 During an active Update, search the older part of that window with
@@ -679,7 +681,8 @@ The returned `backend` identifies which search ran.
 The automatic context and each search response have separate limits of
 24,000 evidence characters. When a record has a `next_offset`, pass its
 `candidate_id` as the query and use `--offset` to continue reading.
-History depends on locally available Git objects and matching processing receipts.
+If historical Git objects cannot be read or verified, Update warns and
+continues with the current batch, provided the live store and task remain valid.
 Withdrawn submissions are excluded. Reviewing old evidence leaves the pending
 queue, processing receipts, and ordinary retrieval unchanged. Window limits do
 not expire curated memory or delete Git history.

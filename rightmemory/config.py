@@ -372,10 +372,12 @@ def load_curation_history_config(memory_root: Path) -> CurationHistoryConfig:
         raise ValueError("[curation.history] must be a TOML table")
     defaults = vars(CurationHistoryConfig())
     _reject_unknown_keys(history, set(defaults), "[curation.history]")
-    return CurationHistoryConfig(**{
-        key: _positive_integer(history, key, default, "[curation.history]")
-        for key, default in defaults.items()
-    })
+    values = {**defaults, **history}
+    for key, value in values.items():
+        minimum = 0 if key == "max_candidates" else 1
+        if type(value) is not int or value < minimum:
+            raise ValueError(f"[curation.history].{key} must be an integer of at least {minimum}")
+    return CurationHistoryConfig(**values)
 
 
 def history_embedding_config(memory_root: Path) -> EmbeddingRetrieveConfig | None:

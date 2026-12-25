@@ -37,9 +37,13 @@ can then reach further back without repeating those same observations. Age limit
 reduce exposure to outdated circumstances and a count limit bounds high-volume roots.
 Both apply before ranking, including for direct reads by ID. The window is scoped
 to the update's Git ancestry and checked against all three processing receipts.
+Each curator sees the same recent evidence so it can notice patterns independently.
+Within a process the curators reuse a verified window while the task, eligible
+receipts, and limits match. A withdrawal changes eligibility. Each read still
+checks the live claim and age cutoff.
 Reviewing the same observation again adds no independent support. Only new
-submissions can trigger a batch or receive processing receipts. Ordinary Retrieve and requested
-maintenance never use the history window.
+submissions can trigger a batch or receive processing receipts. Ordinary Retrieve
+and requested maintenance never use the history window.
 
 Update and Maintain share the same domain intent and publication boundary. Update
 starts from a bounded candidate batch. Maintain reassesses related records as a
