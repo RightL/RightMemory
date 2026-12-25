@@ -77,6 +77,11 @@ def main(argv: list[str], *, profile_name: str | None = None) -> int:
         complete.add_argument("--output-file", type=Path)
         status = commands.add_parser("status")
         status.add_argument("--task")
+        history = commands.add_parser("search-history", help="Search processed evidence for an active update.")
+        history.add_argument("--task", required=True)
+        history.add_argument("--need", required=True)
+        history.add_argument("--limit", type=int, default=10)
+        history.add_argument("--offset", type=int, default=0)
         count = commands.add_parser("count", help="Count retained tokens for a domain.")
         count.add_argument("--domain", choices=LEARNING_DOMAINS, required=True)
         count_source = count.add_mutually_exclusive_group()
@@ -113,6 +118,8 @@ def main(argv: list[str], *, profile_name: str | None = None) -> int:
                 **domain_budget(root, args.domain, state_root=config_root),
             }
         service = LearningService(root)
+        if args.command == "search-history":
+            return service.search_past_candidates(args.task, args.need, args.limit, args.offset)
         if args.command == "begin":
             return service.begin(args.domain, mode=args.mode, scope=args.scope, retry_task=args.retry)
         if args.command == "run":

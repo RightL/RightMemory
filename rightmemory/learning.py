@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
-from .git_storage import git as _git, git_result as _git_result, require_repository_root as _require_repository_root
+from .git_storage import (
+    git as _git, git_blobs, git_result as _git_result, require_repository_root as _require_repository_root,
+)
 from .session import MemoryWriteLock, _ensure_runtime_gitignore, _fsync_directory
 
 
@@ -181,6 +183,46 @@ def list_learning_candidates(
         and not _fully_processed(state, _Receipt.from_candidate(candidate))
         and (domain is None or not _processed_for(state, domain, candidate.candidate_id))
     )
+
+
+def processed_learning_candidates(
+    root: Path, claim: LearningClaim, *, since: datetime, until: datetime, limit: int,
+) -> list[LearningCandidate]:
+    """Recover completed evidence from this update's ancestry, newest submission first."""
+    state = _require_state(root)
+    if claim.mode != "update" or claim != state.claims.get(claim.domain):
+        raise ValueError("history requires the current update claim")
+    eligible = {
+        key: receipt for key, receipt in state.receipts["memory"].items()
+        if key not in state.withdrawn and _fully_processed(state, receipt)
+    }
+    if not eligible:
+        return []
+    # Each retirement deletes the source. Read its preimage, including retirements
+    # on merged branches, without searching unrelated refs or keeping a second store.
+    log = _git(
+        root, "log", f"--since=@{int(since.timestamp())}", "--format=", "--raw", "--no-abbrev",
+        "--no-renames", "--full-history", "-m", "--diff-filter=D", claim.base_commit, "--", "learning/candidates/",
+    )
+    blobs = {}
+    for line in log.splitlines():
+        match = re.fullmatch(r":100(?:644|755) 000000 ([0-9a-f]+) 0+ D\tlearning/candidates/([0-9a-f]{64})\.json", line)
+        if match and match[2] in eligible:
+            blobs.setdefault(match[2], match[1])
+    history = []
+    keys = list(blobs)
+    for offset in range(0, len(keys), limit):
+        chunk = keys[offset:offset + limit]
+        for key, raw in zip(chunk, git_blobs(root, (blobs[k] for k in chunk)), strict=True):
+            candidate = _parse_candidate(_parse_json(raw))
+            if _Receipt.from_candidate(candidate) != eligible[key]:
+                raise ValueError(f"historical candidate does not match its processing receipts: {key}")
+            if since <= datetime.fromisoformat(candidate.submitted_at) <= until:
+                history.append(candidate)
+        # Processing order can differ from submission order across sessions.
+        history.sort(key=lambda c: (datetime.fromisoformat(c.submitted_at), c.candidate_id), reverse=True)
+        del history[limit:]
+    return history
 
 
 def record_learning_processed(

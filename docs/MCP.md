@@ -54,6 +54,13 @@ Native assistant MCP also exposes `rightmemory_begin_curation` and `rightmemory_
 
 `rightmemory_curation_status` reports readiness and existing tasks, and `rightmemory_withdraw_candidate` withdraws pending evidence. `rightmemory_count_curation_tokens` takes a domain and an optional task ID to measure retained text against the active root's maintenance limit. Updates have no token cap. Responses retain readiness and active-task notices for native delegation. After interruption, inspect the same task and retry its completion. An `effects_pending` notice requires completion recovery without another model turn. Configured execution uses the CLI's `rightmemory curate run` for the parent task and `rightmemory curate worker-run` for a domain contribution.
 
+During an active Update, native curators can call
+`rightmemory_search_past_candidates(task_id, need, limit=10, offset=0)` to
+compare the batch with older observations beyond the recent examples supplied
+automatically. To read a longer record, use its ID as `need` and pass
+`next_offset` as `offset`. The same [history limits](../README.md#curation-execution-and-recovery)
+apply to searches and ID lookups. Ordinary MCP exposes no history tool.
+
 ## Scope
 
 The adapters use the same candidate store, domain cores, and curation lifecycle as the CLI. The CLI remains available for inspection, maintenance, task recovery, withdrawal, worker controls, and clients without MCP.

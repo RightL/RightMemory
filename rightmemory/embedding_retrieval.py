@@ -149,13 +149,19 @@ class EmbeddingRetriever:
         raise RuntimeError("Memory changed during both retrieval attempts; retry the query")
 
     def _select(self, query: str, corpus: RetrievalCorpus) -> list[RetrievalEntry]:
-        if not corpus.entries:
+        return self.rank(query, corpus.entries)
+
+    def rank(
+        self, query: str, entries: tuple[RetrievalEntry, ...], *, history: bool = False,
+    ) -> list[RetrievalEntry]:
+        """Rank only the supplied sources. Keep historical vectors out of the ordinary index."""
+        if not entries:
             return []
         info = self.client.info()
         if self.config.candidate_count > info.max_candidates:
             raise EmbeddingServiceError("candidate_count exceeds the configured reranker's supported list size")
-        passages = [search_passages(entry.text) for entry in corpus.entries]
-        vectors = self._vectors([part for parts in passages for part in parts], info)
+        passages = [search_passages(entry.text) for entry in entries]
+        vectors = self._vectors([part for parts in passages for part in parts], info, history=history)
         query_vector = self.client.embed([query], query=True, info=info)[0]
         candidates: list[tuple[float, int, str]] = []
         for index, parts in enumerate(passages):
@@ -166,12 +172,13 @@ class EmbeddingRetriever:
         candidates.sort(key=lambda item: (-item[0], item[1]))
         candidates = candidates[:self.config.candidate_count]
         order = self.client.rerank(query, [item[2] for item in candidates], info)
-        return [corpus.entries[candidates[index][1]] for index in order[:self.config.result_count]]
+        return [entries[candidates[index][1]] for index in order[:self.config.result_count]]
 
-    def _vectors(self, texts: list[str], info: ModelInfo) -> dict[str, list[float]]:
+    def _vectors(self, texts: list[str], info: ModelInfo, *, history: bool) -> dict[str, list[float]]:
         unique = {text_hash(text): text for text in texts}
-        cache_path = self.state_root / ".runtime" / "embedding_retrieval" / "vectors.json"
-        with MessageSessionStore(self.state_root, "embedding-index").locked("vectors"):
+        name = "candidate-history" if history else "vectors"
+        cache_path = self.state_root / ".runtime" / "embedding_retrieval" / f"{name}.json"
+        with MessageSessionStore(self.state_root, "embedding-index").locked(name):
             cache: dict = {}
             try:
                 loaded = json.loads(cache_path.read_text(encoding="utf-8"))

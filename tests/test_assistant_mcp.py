@@ -82,6 +82,7 @@ class AssistantMcpTests(unittest.TestCase):
                 "rightmemory_complete_curation_worker",
                 "rightmemory_curation_status",
                 "rightmemory_count_curation_tokens",
+                "rightmemory_search_past_candidates",
             },
         )
 
@@ -167,7 +168,7 @@ class AssistantMcpStdioTests(IsolatedWriteTestBase):
                     initialized = await client.initialize()
                     self.assertEqual(initialized.server_info.name, "RightMemory Assistant")
                     listed = await client.list_tools()
-                    self.assertEqual(len(listed.tools), 12)
+                    self.assertEqual(len(listed.tools), 13)
 
                     counted = await client.call_tool("rightmemory_count_curation_tokens", {"domain": "memory"})
                     self.assertFalse(counted.is_error)
@@ -224,6 +225,11 @@ class AssistantMcpStdioTests(IsolatedWriteTestBase):
                     self.assertEqual(task["domain"], "all")
                     self.assertEqual(task["selected_candidate_count"], 1)
                     self.assertEqual(set(task["children"]), {"memory", "guidance", "skills"})
+                    history = await client.call_tool("rightmemory_search_past_candidates", {
+                        "task_id": task["task_id"], "need": "archive",
+                    })
+                    self.assertFalse(history.is_error)
+                    self.assertEqual(history.structured_content["matches"], [])
 
         asyncio.run(exercise())
         self.assertNotEqual(self._git("rev-parse", "HEAD"), self.initial_head)

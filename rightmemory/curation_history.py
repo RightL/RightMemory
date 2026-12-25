@@ -1,0 +1,92 @@
+"""Read-only evidence for an active Update. Never part of the pending batch."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from .config import history_embedding_config, load_curation_history_config
+from .curation_batch import MAX_BATCH_EVIDENCE_CHARS
+from .learning import LearningCandidate, LearningClaim, processed_learning_candidates
+
+
+@dataclass(frozen=True)
+class CandidateHistory:
+    recent: list[LearningCandidate]
+    older: list[LearningCandidate]
+
+    @classmethod
+    def load(cls, root: Path, claim: LearningClaim) -> CandidateHistory:
+        config = load_curation_history_config(root)
+        now = datetime.now(UTC)
+        candidates = processed_learning_candidates(
+            root, claim, since=now - timedelta(days=config.max_age_days), until=now, limit=config.max_candidates,
+        )
+        return cls(candidates[:config.recent_candidates], candidates[config.recent_candidates:])
+
+    def search(self, root: Path, need: str, limit: int = 10, offset: int = 0) -> dict:
+        if not isinstance(need, str) or not need.strip():
+            raise ValueError("describe the earlier evidence to look for")
+        if type(limit) is not int or not 1 <= limit <= 10 or type(offset) is not int or offset < 0:
+            raise ValueError("history search requires a limit from 1 to 10 and a nonnegative offset")
+        need = need.strip()
+        if re.fullmatch("[0-9a-f]{64}", need):
+            item = next((c for c in self.recent + self.older if c.candidate_id == need), None)
+            if item is None:
+                raise ValueError("candidate is outside this update's history")
+            return {"backend": "id", "matches": history_rows([item], offset=offset)}
+        if offset:
+            raise ValueError("use a candidate ID to read more evidence")
+        if not self.older:
+            return {"backend": "empty", "matches": []}
+        config = history_embedding_config(root)
+        if config:
+            from .embedding_retrieval import EmbeddingRetriever, EmbeddingServiceError
+            from .retrieval_index import RetrievalEntry
+
+            index = {c.candidate_id: c for c in self.older}
+            entries = tuple(RetrievalEntry(key, c.evidence, key) for key, c in index.items())
+            ranker = EmbeddingRetriever(
+                root, root, replace(config, result_count=min(limit, config.candidate_count)),
+                max_output_chars=MAX_BATCH_EVIDENCE_CHARS,
+            )
+            try:
+                ranked = ranker.rank(need, entries, history=True)
+                return {"backend": "embedding", "matches": history_rows([index[e.key] for e in ranked])}
+            except EmbeddingServiceError:
+                pass
+        # Keep offline roots usable without starting another agent.
+        terms = set(need.casefold().split())
+        scores = []
+        for item in self.older:
+            text = item.evidence.casefold()
+            hits = sum(term in text for term in terms)
+            if hits:
+                scores.append((hits, item))
+        scores.sort(key=lambda pair: -pair[0])
+        return {
+            "backend": "literal_fallback" if config else "literal",
+            "matches": history_rows([item for _, item in scores[:limit]]),
+        }
+
+
+def history_rows(candidates: list[LearningCandidate], *, offset: int = 0) -> list[dict]:
+    """Share the context budget across records. Preserve IDs for lossless paging."""
+    remaining = MAX_BATCH_EVIDENCE_CHARS
+    sizes = {}
+    for index, item in enumerate(sorted(candidates, key=lambda c: len(c.evidence))):
+        size = min(len(item.evidence), remaining // (len(candidates) - index))
+        sizes[item.candidate_id] = size
+        remaining -= size
+    rows = []
+    for item in candidates:
+        end = offset + sizes[item.candidate_id]
+        row = {
+            "candidate_id": item.candidate_id, "session_id": item.session_id,
+            "submitted_at": item.submitted_at, "evidence": item.evidence[offset:end],
+        }
+        if end < len(item.evidence):
+            row["next_offset"] = end
+        rows.append(row)
+    return rows

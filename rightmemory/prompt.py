@@ -341,6 +341,9 @@ def _role_reference_guidance(role: str) -> str:
 
 def _role_guidance(role: str, curation_mode: str | None) -> str:
     guidance = _read_prompt_file(f"prompts/{role}.md")
+    if curation_mode == "update" and role in {*DOMAIN_ROLES.values(), CURATION_PARENT_ROLE}:
+        update = _read_prompt_file("prompts/curation-update.md")
+        return f"{guidance.rstrip()}\n\n{update}"
     if curation_mode == "maintain" and role in {*DOMAIN_ROLES.values(), CURATION_PARENT_ROLE}:
         maintenance = _read_prompt_file("prompts/curation-maintenance.md")
         return f"{guidance.rstrip()}\n\n{maintenance}"

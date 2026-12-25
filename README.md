@@ -633,14 +633,19 @@ readable and can accept ordinary updates; new learning may grow a domain beyond 
 maintenance ceiling again. Use requested domain maintenance to bring it back within
 the ceiling. Agent Correction collections retain their existing entry limits too.
 
-Update selects shared pending evidence for all three domains. Its batch settings
-live in `rightmemory.toml`:
+Update selects shared pending evidence for all three domains. The following
+defaults in `rightmemory.toml` control batching and historical context independently.
 
 ```toml
 [curation.batch]
 trigger_candidates = 15
 target_batch_candidates = 30
 max_wait_seconds = 86400
+
+[curation.history]
+recent_candidates = 50
+max_candidates = 150
+max_age_days = 90
 ```
 
 Update becomes ready as soon as it has 15 pending candidates, including submissions
@@ -654,6 +659,30 @@ Each run processes part of that evidence, up to 30 candidates or 24,000 evidence
 characters. The first candidate is included even when it exceeds the character limit.
 Remaining recorded evidence stays ready for the next run, including across restarts
 and devices. Submissions arriving later wait for their own count or time trigger.
+
+The parent and domain curators also see up to 50 recent processed submissions.
+This lets them recognize patterns across interactions, including choices that
+meant little in isolation. The window contains the newest 150 processed candidates
+submitted in the last 90 days, including the 50 shown automatically. All three
+history settings take positive integers. The window applies to one memory root.
+Use separate roots for separate users' histories.
+
+During an active Update, search the older part of that window with
+`rightmemory curate --root ROOT search-history --task TASK --need QUERY`.
+The standalone tool is `search_past_candidates(need)`. Each query returns up to
+10 matches. A configured embedding backend ranks the eligible older evidence
+using the existing embedding and reranking endpoint, with a separate vector
+cache. The decision and agent filter stages do not run. Without that backend,
+or on a service error, use space-separated keywords for literal matching.
+The returned `backend` identifies which search ran.
+
+The automatic context and each search response have separate limits of
+24,000 evidence characters. When a record has a `next_offset`, pass its
+`candidate_id` as the query and use `--offset` to continue reading.
+History depends on locally available Git objects and matching processing receipts.
+Withdrawn submissions are excluded. Reviewing old evidence leaves the pending
+queue, processing receipts, and ordinary retrieval unchanged. Window limits do
+not expire curated memory or delete Git history.
 
 Configured submission wakes a single background worker. It runs ready parent tasks
 and waits for the next deadline without invoking a model. New submissions interrupt

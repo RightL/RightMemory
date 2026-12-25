@@ -15,6 +15,7 @@ from rightmemory.config import (
     AgentCliConfig,
     CURATION_PARENT_ROLE,
     CurationBatchConfig,
+    CurationHistoryConfig,
     CurationTokenLimits,
     PrunerConfig,
     ROLES,
@@ -22,6 +23,7 @@ from rightmemory.config import (
     RuntimeConfig,
     load_config,
     load_curation_batch_config,
+    load_curation_history_config,
     load_curation_token_limits,
     load_insight_watch_config,
     load_pruner_config,
@@ -48,6 +50,23 @@ from rightmemory.sync import SyncResult
 EMPTY_RETRIEVE_SELECTION_JSON = '{"ids": [], "sources": []}'
 
 class ConfigTests(unittest.TestCase):
+    def test_history_limits_are_independent_of_batch_and_maintenance_limits(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            self.assertEqual(load_curation_history_config(root), CurationHistoryConfig(50, 150, 90))
+            path = root / "rightmemory.toml"
+            path.write_text(
+                "[curation.history]\nrecent_candidates=5\nmax_candidates=12\nmax_age_days=30\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(load_curation_history_config(root), CurationHistoryConfig(5, 12, 30))
+            self.assertEqual(load_curation_batch_config(root), CurationBatchConfig(memory_root=root))
+            self.assertEqual(load_curation_token_limits(root), CurationTokenLimits())
+            for field in ("max_age_days=0", "recent_candidates=false", "max_candidates=-1", "other=1"):
+                path.write_text(f"[curation.history]\n{field}\n", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    load_curation_history_config(root)
+
     def test_curation_batch_defaults_and_overrides(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
@@ -1053,6 +1072,21 @@ class RuntimeTests(unittest.TestCase):
             {tool.__name__ for tool in runtime.agent.tools},
             {"read_detail", "read_markdown", "read_skill", "read_mf", "read_learning", "search_learning"},
         )
+
+    def test_history_search_tool_is_scoped_to_update_tasks(self):
+        root = Path(self.tempdir.name)
+        with (
+            patch.dict("sys.modules", self._fake_pydantic_modules()),
+            patch("rightmemory.runtime.build_instructions", return_value=""),
+        ):
+            for role in ("update", "guidance-curator", "skills-curator", CURATION_PARENT_ROLE, "retrieve"):
+                for mode, task in (("update", "task"), ("maintain", "task"), ("update", None)):
+                    config = RuntimeConfig(role=role, model_id="openai/test", memory_root=root)
+                    runtime = RightMemoryRuntime(config, curation_mode=mode, curation_task_id=task)
+                    self.assertEqual(
+                        "search_past_candidates" in {tool.__name__ for tool in runtime.agent.tools},
+                        role != "retrieve" and mode == "update" and task is not None,
+                    )
 
     def test_standalone_token_count_tool_is_available_only_for_maintenance_curation(self):
         root = Path(self.tempdir.name)

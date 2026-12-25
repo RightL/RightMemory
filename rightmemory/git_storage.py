@@ -1,8 +1,10 @@
 """Small Git primitives for program-owned state transactions."""
 from __future__ import annotations
 
+import io
 import os
 import subprocess
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 
@@ -28,3 +30,26 @@ def git_result(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env=env, check=False, timeout=30,
     )
+
+
+def git_blobs(cwd: Path, object_ids: Iterable[str]) -> Iterator[bytes]:
+    """Read Git blobs in order, using byte lengths even on Windows."""
+    ids = list(object_ids)
+    if not ids:
+        return
+    result = subprocess.run(
+        ["git", "cat-file", "--batch"], cwd=cwd,
+        input="".join(oid + "\n" for oid in ids).encode("ascii"),
+        capture_output=True, timeout=30, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    if result.returncode:
+        raise RuntimeError(f"git cat-file failed: {result.stderr.decode(errors='replace').strip()}")
+    stream = io.BytesIO(result.stdout)
+    for oid in ids:
+        header = stream.readline().split()
+        if len(header) != 3 or header[:2] != [oid.encode("ascii"), b"blob"]:
+            raise RuntimeError(f"missing Git blob {oid}")
+        data = stream.read(int(header[2]))
+        if stream.read(1) != b"\n":
+            raise RuntimeError(f"incomplete Git blob {oid}")
+        yield data
