@@ -1796,7 +1796,11 @@ class RightMemoryRuntime:
             if self._curation_mode == "maintain":
                 read_tools.append(self._agent_tool(self.count_curation_tokens))
             elif self._curation_mode == "update" and self._curation_task_id is not None:
-                read_tools.append(self._agent_tool(self.search_past_candidates))
+                from .curation_history import history_search_description
+
+                search = self._agent_tool(self.search_past_candidates)
+                search.__doc__ = history_search_description(self.config.state_root)
+                read_tools.append(search)
         if self.config.role != "insight":
             read_tools.append(self._agent_tool(self.tools.validate_memory))
         if self.config.role in HISTORY_READ_ROLES:
@@ -1847,7 +1851,6 @@ class RightMemoryRuntime:
         return write_tools
 
     def search_past_candidates(self, need: str, limit: int = 10, offset: int = 0) -> dict[str, Any]:
-        """Search older processed evidence or continue a candidate by ID and next_offset."""
         if self._curation_mode != "update" or self._curation_task_id is None:
             raise ValueError("candidate history requires an update task")
         from .learning_service import LearningService

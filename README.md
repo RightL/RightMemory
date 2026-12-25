@@ -676,7 +676,9 @@ The standalone tool is `search_past_candidates(need)`. Each query returns up to
 using the existing embedding and reranking endpoint, with a separate vector
 cache. The decision and agent filter stages do not run. Without that backend,
 or on a service error, use space-separated keywords for literal matching.
-The returned `backend` identifies which search ran.
+The returned `backend` identifies which search ran. Curators receive query
+guidance for the configured search method. If semantic search fails, the
+`literal_fallback` response includes a `hint` for reformulating the query.
 
 The automatic context and each search response have separate limits of
 24,000 evidence characters. When a record has a `next_offset`, pass its

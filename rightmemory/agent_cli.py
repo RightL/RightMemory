@@ -741,6 +741,10 @@ def _turn_prompt(
     from .learning import DOMAIN_ROLES
 
     domain = next((key for key, curator_role in DOMAIN_ROLES.items() if role == curator_role), None)
+    if curation_mode == "update" and (domain is not None or role == CURATION_PARENT_ROLE):
+        from .curation_history import history_search_description
+
+        instructions += "\n\n" + history_search_description(curation_config_root or memory_root, cli=True)
     if curation_mode == "maintain" and (domain is not None or role == CURATION_PARENT_ROLE):
         import shlex
 

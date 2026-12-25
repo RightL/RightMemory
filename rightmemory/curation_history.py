@@ -10,6 +10,33 @@ from .curation_batch import MAX_BATCH_EVIDENCE_CHARS
 from .learning import LearningCandidate, LearningClaim, processed_learning_candidates
 
 
+_LITERAL_GUIDE = (
+    "Use space-separated terms likely to appear in the original text. "
+    "Any term can match. Records matching more terms rank higher."
+)
+
+
+def history_search_description(root: Path, *, cli: bool = False) -> str:
+    """Describe the search available to this curator without contacting the service."""
+    try:
+        if not load_curation_history_config(root).max_candidates:
+            return "History search is disabled for this memory root."
+        semantic = history_embedding_config(root) is not None
+    except (OSError, ValueError):
+        # An optional search configuration must not block other tools.
+        return "History search is unavailable. Check the history and retrieval settings."
+    query = (
+        "Describe what you want to find in natural language. Results are ranked by semantic relevance, "
+        "even when the original wording or subject matter differs."
+        if semantic else _LITERAL_GUIDE
+    )
+    need, offset = ("--need", "--offset") if cli else ("need", "offset")
+    return (
+        "During an active Update, search earlier interactions beyond the recent observations already provided. "
+        f"{query}\n\nTo continue a truncated record, pass its candidate_id as {need} and its next_offset as {offset}."
+    )
+
+
 @dataclass(frozen=True)
 class CandidateHistory:
     recent: list[LearningCandidate]
@@ -77,10 +104,13 @@ class CandidateHistory:
             if hits:
                 scores.append((hits, item))
         scores.sort(key=lambda pair: -pair[0])
-        return {
+        result = {
             "backend": "literal_fallback" if config else "literal",
             "matches": history_rows([item for _, item in scores[:limit]]),
         }
+        if config:
+            result["hint"] = "Semantic search was unavailable. This search used literal matching. " + _LITERAL_GUIDE
+        return result
 
 
 def history_rows(candidates: list[LearningCandidate], *, offset: int = 0) -> list[dict]:

@@ -8,6 +8,8 @@ from typing import Any, Literal, Protocol
 from mcp.server import MCPServer
 from mcp.types import CallToolResult, TextContent
 
+from .curation_history import history_search_description
+
 
 class CurationBackend(Protocol):
     def submit(self, session_id: str, evidence: str, request_id: str | None = None, *, executor: str = "native") -> dict[str, Any]: ...
@@ -97,7 +99,7 @@ def register_curation_tools(
     def count(domain: Literal["memory", "guidance", "skills"], task_id: str | None = None) -> CallToolResult:
         return _invoke(lambda: selected().count(domain, task_id))
 
-    @server.tool(name="rightmemory_search_past_candidates", description="During an active Update, search processed evidence older than the supplied recent observations. To continue a long record, use its candidate_id as need and pass next_offset as offset.", structured_output=False)
+    @server.tool(name="rightmemory_search_past_candidates", description=history_search_description(memory_root), structured_output=False)
     def search_past_candidates(task_id: str, need: str, limit: int = 10, offset: int = 0) -> CallToolResult:
         return _invoke(lambda: selected().search_past_candidates(task_id, need, limit, offset))
 

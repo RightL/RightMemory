@@ -558,9 +558,7 @@ class LearningService:
             + "\n\nProcessed observations, newest first: [UTC date, session, evidence]. "
             "Session numbers group observations here only. Truncated rows append candidate_id and next_offset.\n"
             + json.dumps(history.recent_rows(data["candidates"]), ensure_ascii=False, separators=(",", ":"))
-            + f"\n{len(history.older)} older submissions are searchable with {tool} or via {command}. "
-            "Use keywords for literal search. For a next_offset, use the candidate_id "
-            "as the query and pass offset or --offset to continue."
+            + f"\n{len(history.older)} older submissions are searchable with {tool} or via {command}."
         )
 
     def _parent_input(self, record: dict) -> str:
