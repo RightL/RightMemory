@@ -333,7 +333,7 @@ else:
         home = Path("test-home")
 
         with (
-            patch.dict(os.environ, {"XDG_DATA_HOME": ""}, clear=False),
+            patch.object(os, "environ", {"XDG_DATA_HOME": ""}),
             patch("rightmemory.install_core.Path.home", return_value=home),
         ):
             data_home = _posix_data_home()
@@ -343,7 +343,7 @@ else:
     def test_nonempty_xdg_data_home_is_respected(self):
         configured = Path("custom-data-home")
 
-        with patch.dict(os.environ, {"XDG_DATA_HOME": str(configured)}, clear=False):
+        with patch.object(os, "environ", {"XDG_DATA_HOME": str(configured)}):
             data_home = _posix_data_home()
 
         self.assertEqual(data_home, configured)
@@ -559,14 +559,10 @@ else:
             before_skills = _snapshot(skills_target)
             before_runtime = _snapshot(runtime_home)
 
-            with patch.dict(
-                os.environ,
-                {
-                    "LOCALAPPDATA": str(root / "local"),
-                    "XDG_DATA_HOME": str(root / "data"),
-                },
-                clear=False,
-            ):
+            with patch.object(os, "environ", {
+                "LOCALAPPDATA": str(root / "local"),
+                "XDG_DATA_HOME": str(root / "data"),
+            }):
                 installer = Installer(REPO_ROOT, "cli-agent", memory_root, [skills_target])
             with (
                 patch.object(installer, "_inspect_target_git", return_value=(True, None)),
