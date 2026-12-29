@@ -1,5 +1,8 @@
 # Updating an Existing RightMemory Root
 
+For routine updates, start with the [existing installation checklist](INSTALL.md#existing-installations).
+Use this page when a command, file format or ownership rule has changed.
+
 RightMemory develops against its current model. When an upgrade changes commands, ownership, or stored formats, ask an agent to inspect the actual root using this explanation and the current package references. The product does not carry historical readers, automatic conversion, or template cleanup for older installations. Ordinary installation preserves user data and validates the current format; cleanup is a separate requested task.
 
 ## Current Content Ownership

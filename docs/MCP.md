@@ -16,7 +16,15 @@ Internal Codex role threads disable the named `rightmemory` server on start,
 fork and resume so they cannot call back into the same memory workflow.
 The optional text filter disables all MCP servers for its own thread.
 
-RightMemory exposes a local MCP stdio server for ordinary agent work using the official MCP Python SDK v2:
+## Manual registration
+
+Use this path for a client you want to connect to an existing configured
+store, or a fresh install where you omitted `--codex-mcp`. Check for an
+existing registration first. The client needs the installed command and
+the intended root. RightMemory uses the models in that root's
+`rightmemory.toml` even when the host runs a different model.
+
+The local MCP stdio server uses the official MCP Python SDK v2.
 
 ```bash
 rightmemory mcp
@@ -35,7 +43,7 @@ Use an explicit profile when the MCP host does not launch the server from the pr
 rightmemory --profile my-project mcp
 ```
 
-A typical MCP host entry is:
+For clients that accept JSON, a typical entry looks like this.
 
 ```json
 {
@@ -49,6 +57,39 @@ A typical MCP host entry is:
 ```
 
 For a named profile, use `"args": ["--profile", "my-project", "mcp"]`.
+
+Use the absolute installed command if the client cannot find `rightmemory`
+on its path.
+
+For **Codex across all projects**, the [installer](../rightmemory/codex_setup.py)
+uses the following layout in the active Codex home's `config.toml`.
+Replace both placeholders with absolute paths. Use the Python executable
+inside the [installed virtual environment](../README.md#runtime-and-command-paths)
+(`Scripts\python.exe` on Windows or `bin/python` on Unix). Keep the virtual
+environment path even if the executable is a symlink.
+
+```toml
+[mcp_servers.rightmemory]
+command = '<runtime-python>'
+cwd = '<memory-root>'
+args = ["-I", "-X", "utf8", "-m", "rightmemory.entrypoint", "mcp"]
+
+[mcp_servers.rightmemory.env]
+RIGHTMEMORY_ROOT = '<memory-root>'
+```
+
+When automatic use is requested, add the following instruction once to the
+active guidance file, such as `AGENTS.md` or `CLAUDE.md`. For global Codex
+setup the installer uses a nonempty `AGENTS.override.md` when present,
+otherwise `AGENTS.md`.
+
+```markdown
+Read the RightMemory MCP tool instructions, then automatically use the RightMemory MCP tools according to those instructions.
+```
+
+Reload the client and follow the [verification steps](INSTALL.md#4-verify-and-report).
+Use one daily entry in each conversation. Skip the CLI orchestration skill
+when using ordinary MCP.
 
 ## Ordinary-agent tools
 
