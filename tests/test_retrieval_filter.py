@@ -6,14 +6,7 @@ from unittest.mock import Mock, patch
 from rightmemory.codex_sdk import CodexSdkRunResult, CodexSdkRunner, CodexSdkTiming
 from rightmemory.config import AgentCliConfig
 from rightmemory.retrieval_filter import RetrievalFilter
-from tests.test_agent_cli import FakeSdkCodex as BaseFakeSdkCodex, FakeSdkThread
-
-
-class FakeSdkCodex(BaseFakeSdkCodex):
-    def __init__(self, threads, *, unsubscribe_error=None, config=None, config_error=None):
-        super().__init__(threads, unsubscribe_error=unsubscribe_error)
-        response = SimpleNamespace(config=SimpleNamespace(model_extra=config))
-        self._client = SimpleNamespace(request=Mock(return_value=response, side_effect=config_error))
+from tests.test_agent_cli import FakeSdkCodex, FakeSdkThread
 
 
 class RetrievalFilterTests(unittest.TestCase):
@@ -150,8 +143,8 @@ class RetrievalFilterTests(unittest.TestCase):
         archive_factory.assert_not_called()
         self.assertFalse(Path(client._client.request.call_args.args[1]["cwd"]).exists())
 
-    def test_ordinary_role_does_not_read_or_override_inherited_configuration(self):
-        client = FakeSdkCodex([FakeSdkThread("ordinary-thread")], config_error=AssertionError("unexpected config read"))
+    def test_ordinary_role_preserves_settings_when_rightmemory_is_absent(self):
+        client = FakeSdkCodex([FakeSdkThread("ordinary-thread")], config={"mcp_servers": {"other": {}}})
         archive_factory = Mock()
         archive_factory.return_value.archive_threads.return_value = []
         runner = CodexSdkRunner(
@@ -162,7 +155,6 @@ class RetrievalFilterTests(unittest.TestCase):
             prompt="query", provider_session_id=None, cwd=Path("ordinary-root"),
             model="gpt-6-luna", reasoning_effort="low", sandbox="read-only",
         )
-        client._client.request.assert_not_called()
         self.assertNotIn("config", client.start_calls[0])
 
     def test_failed_or_interrupted_turn_releases_conversation_and_directory(self):

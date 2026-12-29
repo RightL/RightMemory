@@ -252,11 +252,17 @@ def mcp_main(memory_root: Path, argv: list[str] | None = None) -> int:
 def _actionable_curation_warning(memory_root: Path) -> str | None:
     from .curation_worker import CurationWorker
     try:
-        state = CurationWorker(memory_root).status()
+        worker = CurationWorker(memory_root)
+        state = worker.status()
         if state.get("error"):
             return (
                 f"RightMemory curation reported a failure: {_brief_detail(state['error'])}. "
                 f"Inspect {_worker_status_command(memory_root)}."
+            )
+        if state.get("maintenance_review") and (reason := worker.take_review_notice()):
+            return (
+                f"RightMemory maintenance is due ({reason}). Ask whether the user wants to review "
+                "the proposed cleanup with maintain-rightmemory-system. Wait for approval before edits."
             )
     except (OSError, ValueError, RuntimeError) as exc:
         return f"RightMemory could not inspect curation state: {_error_detail(exc)}"

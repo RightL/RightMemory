@@ -16,6 +16,15 @@ Pursuit remains the user's direction map. Root `corrections.md` remains feedback
 
 ## What Changed
 
+The [Codex team setup](../README.md#joining-a-team-that-uses-codex) uses
+`--mode cli-agent --config <team.toml>` once for a new personal store.
+Reinstall with the same mode and paths and omit `--config`. Existing stores
+keep their settings and Codex registration. To enable activity-triggered
+maintenance, set [`curation.maintenance`](../README.md#curation-execution-and-recovery)
+in the local `rightmemory.toml`. Omitting the section leaves it off.
+External scheduled tasks are independent and remain unchanged. The local
+completion history shown by `rightmemory status` starts with new completions.
+
 There is one submission route: `rightmemory submit` or the MCP tool `rightmemory_submit`. A parent coordinates Memory, guidance, and skills against the same evidence, reviews their combined changes in one isolated worktree, and publishes once. `rightmemory curate begin` and `run` default to `--domain all`; Update requires that scope. Single-domain Maintain remains available with `--domain memory|guidance|skills --mode maintain --scope "..."`. The former `update submit/pull/undo`, `assistant submit/update`, `learning ...`, and `guidance submit` interfaces are removed. Update is still the internal Memory role and default writer configuration name; the new internal `curation-parent` role inherits that configuration unless overridden.
 
 For configured curation, the parent returns its report to the runner, which closes the session before publication. Resume an interrupted configured parent with `curate run` and its original domain and mode. Native parents continue to publish with `curate complete`.

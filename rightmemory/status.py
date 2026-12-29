@@ -337,20 +337,58 @@ def collect_insight_section(
 
 
 def collect_curation_section(memory_root: Path) -> tuple[SectionStatus, list[str]]:
+    from .curation_maintenance import maintenance_status
     from .curation_worker import CurationWorker
     from .learning import list_learning_candidates
     from .learning_service import LearningService
 
     root = Path(memory_root)
     worker = CurationWorker(root).status()
-    notices = LearningService(root).notices()
+    service = LearningService(root)
+    notices = service.notices()
     candidates = list_learning_candidates(root)
-    issues = [f"curation: {worker['error']}"] if worker.get("error") else []
+    issues = []
     detail = [f"pending sources: {len(candidates)}"]
     for notice in notices:
-        detail.append(f"{notice['domain']}: {notice['status']}; {notice['candidate_count']} pending")
+        detail.append(f"{notice['mode']} ({notice['domain']}): {notice['status']}")
+        if notice.get("next_ready_at"):
+            detail.append(f"  next eligible: {notice['next_ready_at']}")
         if notice.get("task_id"):
             detail.append(f"  task: {notice['task_id']}")
+    failures = dict(worker["failures"])
+    if worker.get("maintenance_failure"):
+        failures["maintenance"] = worker["maintenance_failure"]
+    for domain, failure in failures.items():
+        issues.append(f"curation: {domain}: {failure['error']}")
+        if failure.get("next_retry_at"):
+            detail.append(f"  retry ({domain}): {failure['next_retry_at']}")
+    if worker.get("error") and not failures:
+        issues.append(f"curation: {worker['error']}")
+
+    try:
+        latest = service.latest_completions()
+        for mode, label in (("update", "Update"), ("maintain", "Maintenance")):
+            last = latest.get(mode)
+            if last is None:
+                detail.append(f"last {label}: none recorded locally")
+            else:
+                result = "saved changes" if last["changed_paths"] else "no changes"
+                detail.append(f"last {label} ({last['domain']}): {result} at {last['completed_at']}")
+    except (OSError, ValueError) as exc:
+        issues.append(f"curation: completion history unavailable: {exc}")
+
+    try:
+        maintenance = maintenance_status(root)
+        weekly = "on" if maintenance["weekly"] else "off"
+        due = "due" if maintenance["due"] else "not due"
+        reason = f" ({maintenance['reason']})" if maintenance["reason"] else ""
+        detail.append(f"maintenance: {maintenance['mode']}, weekly {weekly}, {due}{reason}")
+        if maintenance["weekly_at"]:
+            detail.append(f"  weekly review due: {maintenance['weekly_at']}")
+        for domain, budget in maintenance["budgets"].items():
+            detail.append(f"  {domain}: {budget['retained_text_tokens']:,}/{budget['token_limit']:,} tokens")
+    except (OSError, ValueError, RuntimeError) as exc:
+        issues.append(f"curation: maintenance status unavailable: {exc}")
     detail.append("state: learning/ and .runtime/learning/")
     state = "running" if worker["live"] else "needs recovery" if issues else "idle"
     return SectionStatus(
@@ -362,7 +400,7 @@ def collect_curation_section(memory_root: Path) -> tuple[SectionStatus, list[str
 
 
 def collect_semantic_operation_section(memory_root: Path) -> tuple[SectionStatus, list[str]]:
-    records = SemanticOperationStore(memory_root).list_outstanding_records()
+    records = SemanticOperationStore(memory_root).list_outstanding_records(read_only=True)
     active = sum(record.phase not in FINAL_PHASES for record in records)
     pending = []
     issues: list[str] = []

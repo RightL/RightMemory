@@ -368,7 +368,9 @@ class FakeSdkThread:
 
 
 class FakeSdkCodex:
-    def __init__(self, threads, *, unsubscribe_error=None):
+    def __init__(self, threads, *, unsubscribe_error=None, config=None, config_error=None):
+        response = SimpleNamespace(config=SimpleNamespace(model_extra=config))
+        self._client = SimpleNamespace(request=Mock(return_value=response, side_effect=config_error))
         self.threads = list(threads)
         self.unsubscribe_error = unsubscribe_error
         self.start_calls = []
@@ -451,10 +453,6 @@ class CodexSdkRunnerTests(unittest.TestCase):
         self.assertEqual(codex.unsubscribe_calls, ["thread-1"])
         self.assertEqual(codex.close_calls, 1)
         self.assertEqual(
-            configs[0].config_overrides,
-            ("mcp_servers={}",),
-        )
-        self.assertEqual(
             codex.start_calls,
             [
                 {
@@ -470,6 +468,23 @@ class CodexSdkRunnerTests(unittest.TestCase):
         self.assertEqual(run_options["approval_mode"], ApprovalMode.deny_all)
         self.assertEqual(run_options["effort"], ReasoningEffort.high)
         self.assertEqual(run_options["sandbox"], Sandbox.read_only)
+
+    def test_internal_turns_disable_only_the_registered_rightmemory_server(self):
+        servers = {"rightmemory": {"command": "synthetic", "enabled": True}, "other": {"command": "other"}}
+        for provider_id in (None, "thread-1"):
+            with self.subTest(provider_id=provider_id):
+                client = FakeSdkCodex([FakeSdkThread("thread-1")], config={"mcp_servers": servers})
+                runner = CodexSdkRunner(
+                    codex_factory=lambda config: client, archive_client_factory=fake_archive_client_factory,
+                )
+                self.addCleanup(runner.close)
+                runner.run_turn(
+                    prompt="hello", provider_session_id=provider_id, cwd=Path("/memory/root"),
+                    model=None, reasoning_effort=None, sandbox="full-access",
+                )
+                call = client.start_calls[0] if provider_id is None else client.resume_calls[0][1]
+                self.assertEqual(call["config"], {"mcp_servers": {"rightmemory": {"enabled": False}}})
+                self.assertTrue(servers["rightmemory"]["enabled"])
 
     def test_resumes_exact_thread_with_full_access(self):
         thread = FakeSdkThread("thread-1")

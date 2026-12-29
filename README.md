@@ -65,6 +65,44 @@ PowerShell 5.1 or newer. WSL can use the Linux commands above.
 More options: [uv install](https://docs.astral.sh/uv/getting-started/installation/),
 [git install](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
 
+### Joining a team that uses Codex
+
+If a teammate gave you a private `team.toml`, sign in to Codex with your own
+account, clone this repository and run one command from its directory.
+
+```powershell
+.\install.ps1 --mode cli-agent --config "$HOME\Documents\team.toml"
+```
+
+```bash
+./install.sh --mode cli-agent --config "$HOME/Documents/team.toml"
+```
+
+Review the two service addresses and the proposed global Codex changes. All
+projects use your personal store at `~/.rightmemory` by default. Your files
+and Git history stay on this computer. The embedding service processes queries
+and source text, including entries that may never appear in a result. Decision
+receives the query and complete candidate entries. Use services you trust with
+the whole store. Codex uses your account for writing and for search when a
+retrieval service fails.
+
+Updates run automatically. Choose **review** to get a reminder before cleanup,
+or **automatic** to allow maintenance to rewrite and delete material. Weekly
+maintenance starts off. Confirm the installation, then restart Codex. Run
+`rightmemory status` to see pending updates, the latest results, sizes and
+retry times. You do not need to create a scheduled task. On Windows the
+installer adds the CLI to the current PowerShell session and prints how to
+add it to future terminals. The Codex connection uses an absolute path.
+
+The installer tests embedding, reranking and Decision directly with invented
+text. Add `--check-writes` to spend Codex allowance on a real Update and
+Maintenance in a temporary store. A failed check prints a retry command and
+leaves the installation in place. For an unattended install, `--yes` approves
+the global changes and selects review unless you pass `--maintenance automatic`.
+See [team settings](#team-settings) to prepare a template or change the mode.
+
+### Standard installation
+
 ```bash
 git clone https://github.com/RightL/RightMemory.git
 cd RightMemory
@@ -168,6 +206,48 @@ Reinstall validates current state and protects unfinished curation before replac
 The memory root must be a standalone, non-bare Git working tree. An existing target nested inside another working tree, a bare repository, or an unusable `.git` entry is refused before installation writes anything.
 
 Reinstall refreshes the selected daily entry and the three domain maintenance skills. Internal modes also install map maintenance and Manager. Switching modes removes an exact current installer-managed copy of the other daily entry; customized skill directories remain untouched. Historical templates, data, and reference copies are not scanned or cleaned by the installer. Use the upgrade explanation for agent-assisted cleanup when needed.
+
+### Team settings
+
+Share a private TOML file containing the service addresses and model choices.
+Use the team's actual URLs in place of the example URLs. Keep account credentials,
+personal paths, sync settings and each user's maintenance choice out of the file.
+
+```toml
+[agent_cli]
+provider = "codex"
+
+[retrieve]
+backend = "embedding"
+
+[retrieve.embedding]
+url = "http://127.0.0.1:8766"
+
+[retrieve.decision]
+url = "http://127.0.0.1:8788"
+
+[retrieve.agent_cli]
+model = "gpt-6-luna"
+reasoning_effort = "low"
+
+[update.agent_cli]
+model = "gpt-6-luna"
+reasoning_effort = "low"
+
+[curation-parent.agent_cli]
+model = "gpt-6-luna"
+reasoning_effort = "medium"
+
+[curation.history]
+recent_candidates = 10
+```
+
+`--config` is for a fresh store only. It copies the settings into the user's
+`rightmemory.toml`. Future edits to the shared file do not affect that copy.
+The installer previews the global [Codex MCP connection](docs/MCP.md) and
+automatic-use instruction. It targets the Codex skills directory and skips
+the daily CLI orchestrator. Reinstall with `--mode cli-agent` and the same
+paths, omitting `--config` to preserve local choices.
 
 ### Profiles
 
@@ -584,6 +664,36 @@ The runtime is intentionally small:
 - The local [MCP stdio adapter](docs/MCP.md) exposes retrieval and submission through the same runtime and shared candidate store as the CLI. Native assistant MCP also exposes model-free curation controls for worker coordination; manual configured execution uses `rightmemory curate run`.
 
 ### Curation Execution and Recovery
+
+For a configured worker, edit this section in your own `rightmemory.toml` to
+change when maintenance runs. Installations without this section default to
+`off`. Manual maintenance remains available in every mode.
+
+```toml
+[curation.maintenance]
+mode = "review"  # off, review, automatic
+weekly = false
+```
+
+When **any one** domain reaches $150\%$ of its own limit, maintenance covers
+Memory, Agent Guidance and Work Skills together. For example, the default
+guidance limit of 4,000 tokens triggers a review at 6,000 tokens. The parent
+reviews all three contributions and publishes one consistent result. The
+normal limits still apply to the result.
+
+Retrieval and submission can wake the worker. It checks sizes in the background
+and rechecks after updates. In `review` mode, a subsequent MCP retrieval offers
+one reminder while the same reason persists. Ask for `maintain-rightmemory-system`
+to review the changes. In `automatic` mode the worker starts maintenance itself.
+Set `weekly = true` for an additional check seven days after the last successful
+local all-domain maintenance, initially measured from the settings file's
+modification time. Missed weeks produce a single review on the next activity.
+
+Ready Updates take priority. Failed automatic maintenance has its own retry
+deadline. When safe, the worker releases its claim so Update can continue and
+keeps unpublished edits for inspection. It preserves active workers and prepared
+results for recovery. Run `rightmemory status` to see the last locally recorded
+Update and Maintenance, including successful runs with no changes.
 
 Maintenance brings each domain within an independent retained-text ceiling.
 Updates have no token cap and receive no budget instructions or counting task;

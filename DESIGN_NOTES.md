@@ -96,6 +96,23 @@ proceeds without waiting for another batch to accumulate.
 
 ## Native and Configured Execution
 
+Team setup shares service and model choices while keeping one personal Git
+store per user. Global Codex registration gives every project access to that
+store. The preview names the services that receive source text. Each user
+decides whether maintenance may edit or delete content automatically.
+
+The existing configured worker owns maintenance readiness. Retrieval supplies
+the published commit it already read, so unchanged stores can skip another
+count. A single domain reaching $150\%$ of its own limit justifies a joint
+review because the best place to keep an item can change across domains.
+Weekly checks are optional. Both triggers use normal activity, which lets an
+offline machine catch up once without a separate scheduler.
+
+Ready updates go first. A failed automatic review has an independent retry
+deadline and can release its own unpublished claim once execution has stopped.
+This keeps new evidence moving while preserving unpublished edits, live work
+and prepared results for recovery.
+
 The shared service prepares isolated worktrees and publishes validated results for
 both executors. Configured submission wakes a single background worker. Native
 execution returns readiness to the main assistant, which delegates one parent to the

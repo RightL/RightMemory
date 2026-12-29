@@ -10,6 +10,7 @@ import subprocess
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -245,7 +246,7 @@ class LearningService:
                 })
             if record.get("receipt") is not None:
                 return self._response(record["receipt"])
-            if self._is_finalized(record):
+            if record["status"] != "superseded" and self._is_finalized(record):
                 return self._response(self._complete(record))
             if record["status"] == "running":
                 self._retire_fenced_task(record)
@@ -262,6 +263,42 @@ class LearningService:
                 **self._parent_commands(record),
                 "retry_argv": self._argv("begin", "--domain", record["domain"], "--retry", task_id),
             })
+
+    def latest_completions(self) -> dict[str, dict[str, Any]]:
+        """Read the latest local publications without scanning history or recovering tasks."""
+        latest = self._read(self.root / "latest.json") or {}
+        completed = {}
+        for key, task_id in latest.items():
+            if key not in {"update", "maintain", "maintain_all"}:
+                raise ValueError("invalid curation completion index")
+            task = self._task(task_id)
+            receipt = task.get("receipt")
+            if (
+                task["status"] != "completed" or not isinstance(receipt, dict)
+                or task["input"]["mode"] != ("maintain" if key == "maintain_all" else key)
+                or (key == "maintain_all" and task["domain"] != "all")
+                or not isinstance(receipt.get("completed_at"), str)
+                or datetime.fromisoformat(receipt["completed_at"]).tzinfo is None
+                or not isinstance(receipt.get("changed_paths"), list)
+            ):
+                raise ValueError("invalid curation completion receipt")
+            completed[key] = {
+                "domain": task["domain"], "completed_at": receipt["completed_at"],
+                "changed_paths": receipt["changed_paths"],
+            }
+        return completed
+
+    def _index_completion(self, receipt: dict) -> None:
+        # Status and weekly checks share this local index. The receipt is authoritative.
+        path = self.root / "latest.json"
+        try:
+            latest = self._read(path) or {}
+            latest[receipt["mode"]] = receipt["task_id"]
+            if receipt["mode"] == "maintain" and receipt["domain"] == "all":
+                latest["maintain_all"] = receipt["task_id"]
+            self._write(path, latest)
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Could not index completed curation task: %s", exc)
 
     def notices(self) -> list[dict[str, Any]]:
         """Read local readiness and shared claims without model, sync, or writes."""
@@ -390,6 +427,55 @@ class LearningService:
             return {**replacement, "status": "retry_ready", "reason": str(exc)}
         finally:
             lease.release()
+
+    def yield_failed_maintenance(self, task_id: str) -> bool:
+        """Free Update to run after an unattended attempt failed before publication."""
+        from .curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE
+
+        with self._locked():
+            record = self._active("all")
+            if (
+                record is None or record["task_id"] != task_id or record["domain"] != "all"
+                or record["executor"] != "configured" or record["input"]["mode"] != "maintain"
+                or record["input"]["scope"] != AUTOMATIC_MAINTENANCE_SCOPE
+                or record.get("receipt") is not None or self._lease(record).is_live()
+            ):
+                return False
+            for domain, child in record["children"].items():
+                # Native handoffs have no process lease proving that they stopped.
+                if self._child_lease(record, domain).is_live() or (
+                    child["status"] == "running" and child.get("executor") != "configured"
+                ):
+                    return False
+            claim = self._claim(record)
+            if claim.holder != self.coordinator.holder_id or claim != self.coordinator.current_claim("all"):
+                return False
+            writer = self._writer("all")
+            task = writer._read(task_id)
+            if task is not None and (task.source_commit is not None or task.input_data != record["input"]):
+                return False
+            operation = SemanticOperationStore(self.memory_root).peek(task.operation_id) if task else None
+            if operation is not None and (operation.phase != "running" or operation.effects):
+                return False
+            if self.coordinator.finalized_commit(claim) is not None:
+                return False
+
+            released = self.coordinator.release(claim)
+            if released is None:
+                return False
+            self._retire_fenced_task(record)
+            if operation is not None:
+                writer.supervisor.supersede_running(
+                    operation.operation_id, landed_commit=released, reason="Automatic maintenance released",
+                )
+            try:
+                if task is None or writer.cleanup_released(task_id):
+                    self._cleanup_task_files(record)
+                else:
+                    logging.getLogger(__name__).warning("Retained unpublished maintenance edits in %s", task.worktree)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logging.getLogger(__name__).warning("Failed to clean up released maintenance %s: %s", task_id, exc)
+            return True
 
     def begin_child(
         self, task_id: str, domain: str, *, instructions: str = "", retry: bool = False,
@@ -663,6 +749,7 @@ class LearningService:
         )
         receipt = {
             "status": "completed", "task_id": record["task_id"], "domain": record["domain"],
+            "completed_at": datetime.now(UTC).isoformat(),
             "mode": record["input"]["mode"], "scope": record["input"]["scope"],
             "executor": record["executor"], "output": result.output,
             "selected_candidate_count": len(record["input"]["candidates"]),
@@ -673,21 +760,25 @@ class LearningService:
         record["status"] = "completed"
         record["receipt"] = receipt
         self._save_task(record)
+        self._index_completion(receipt)
         if self._active_id(record["domain"]) == record["task_id"]:
             self._write(self.root / "active.json", {"task_id": None})
         try:
             writer.cleanup(record["task_id"])
-            directory = self.root / "tasks" / record["task_id"]
-            for name in ("candidates.json", "instructions.md", *(f"{domain}.md" for domain in curation_domains(record["domain"]))):
-                path = directory / name
-                self._check_path(path)
-                path.unlink(missing_ok=True)
-            if directory.is_dir():
-                directory.rmdir()
+            self._cleanup_task_files(record)
         except (OSError, RuntimeError, ValueError) as exc:
             receipt["cleanup_error"] = str(exc)
             self._save_task(record)
         return self._retry_effects(record)
+
+    def _cleanup_task_files(self, record: dict) -> None:
+        directory = self.root / "tasks" / record["task_id"]
+        for name in ("candidates.json", "instructions.md", *(f"{domain}.md" for domain in curation_domains(record["domain"]))):
+            path = directory / name
+            self._check_path(path)
+            path.unlink(missing_ok=True)
+        if directory.is_dir():
+            directory.rmdir()
 
     def _retry_effects(self, record: dict) -> dict:
         receipt = record["receipt"]

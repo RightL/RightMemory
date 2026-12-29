@@ -7,6 +7,8 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
 
 if ($args -contains "-h" -or $args -contains "--help") {
   Write-Host "Usage: .\install.ps1 [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]"
+  Write-Host "Team:  .\install.ps1 --mode cli-agent --config <team.toml> [--maintenance review|automatic] [--yes] [--check-writes] [<memory-root> <skills-target>]"
+  Write-Host "--yes confirms global Codex setup. --check-writes spends Codex allowance on a disposable store."
   exit 0
 }
 
@@ -114,22 +116,13 @@ if ($pathChanged) {
 }
 
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$previousPythonUtf8 = $env:PYTHONUTF8
-$env:PYTHONUTF8 = "1"
 $installExitCode = 1
-Push-Location $repoRoot
 try {
-  & $bootstrapPython -m rightmemory.install_core @args
+  # Import this checkout without changing the base for relative input paths.
+  & $bootstrapPython -I -X utf8 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from rightmemory.install_core import main; sys.exit(main())' $repoRoot @args
   $installExitCode = $LASTEXITCODE
 } catch {
   Write-Stderr "Installer failed: $($_.Exception.Message)"
-} finally {
-  Pop-Location
-  if ($null -eq $previousPythonUtf8) {
-    Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue
-  } else {
-    $env:PYTHONUTF8 = $previousPythonUtf8
-  }
 }
 if ($installExitCode -ne 0) {
   $env:Path = $originalPath

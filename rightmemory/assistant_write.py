@@ -212,6 +212,21 @@ class AssistantWriteManager:
             self.supervisor._run_git(self.memory_root, "worktree", "remove", str(task.worktree))
             self.supervisor._run_git(self.memory_root, "branch", "-D", task.branch)
 
+    def cleanup_released(self, task_id: str) -> bool:
+        """Remove only an untouched workspace after its curator claim was released."""
+        with self._task_locked(task_id):
+            task = self.read(task_id)
+            if task.source_commit is not None:
+                return False
+            self._verify_worktree(task)
+            if self.supervisor._git_stdout(task.worktree, "rev-parse", "HEAD") != task.base_commit:
+                return False
+            if self.supervisor._git_stdout(task.worktree, "status", "--porcelain", "--untracked-files=all", "--ignored"):
+                return False
+            self.supervisor._run_git(self.memory_root, "worktree", "remove", str(task.worktree))
+            self.supervisor._run_git(self.memory_root, "branch", "-d", task.branch)
+            return True
+
     def _source_commits(self, task: AssistantWriteTask, source_commit: str | None) -> list[str]:
         if source_commit is None or _OID.fullmatch(source_commit) is None:
             raise ValueError("assistant source must be a full commit id")

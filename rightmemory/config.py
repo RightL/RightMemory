@@ -95,6 +95,12 @@ class CurationHistoryConfig:
 
 
 @dataclass(frozen=True)
+class CurationMaintenanceConfig:
+    mode: str = "off"
+    weekly: bool = False
+
+
+@dataclass(frozen=True)
 class CurationTokenLimits:
     memory: int = 16_000
     guidance: int = 4_000
@@ -362,8 +368,22 @@ def _curation_section(memory_root: Path | None) -> dict[str, object]:
     section = data.get("curation", {})
     if not isinstance(section, dict):
         raise ValueError("[curation] must be a TOML table")
-    _reject_unknown_keys(section, {"batch", "token_limits", "history"}, "[curation]")
+    _reject_unknown_keys(section, {"batch", "token_limits", "history", "maintenance"}, "[curation]")
     return section
+
+
+def load_curation_maintenance_config(memory_root: Path) -> CurationMaintenanceConfig:
+    settings = _curation_section(memory_root).get("maintenance", {})
+    if not isinstance(settings, dict):
+        raise ValueError("[curation.maintenance] must be a TOML table")
+    _reject_unknown_keys(settings, {"mode", "weekly"}, "[curation.maintenance]")
+    mode = settings.get("mode", "off")
+    weekly = settings.get("weekly", False)
+    if mode not in ("off", "review", "automatic"):
+        raise ValueError("[curation.maintenance].mode must be off, review, or automatic")
+    if not isinstance(weekly, bool):
+        raise ValueError("[curation.maintenance].weekly must be a boolean")
+    return CurationMaintenanceConfig(mode=mode, weekly=weekly)
 
 
 def load_curation_history_config(memory_root: Path) -> CurationHistoryConfig:

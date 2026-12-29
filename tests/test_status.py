@@ -25,6 +25,39 @@ from rightmemory.status import (
 
 
 class StatusDashboardTests(unittest.TestCase):
+    def test_curation_distinguishes_last_results_due_work_and_independent_retries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rightmemory.toml").write_text(
+                '[curation.maintenance]\nmode = "review"\n[curation.token_limits]\nmemory = 1\n',
+                encoding="utf-8",
+            )
+            (root / "MEMORY.md").write_text("# Test domain {#test-domain}\n", encoding="utf-8")
+            latest = {
+                "update": {"completed_at": "2026-02-01T10:00:00Z", "domain": "all", "changed_paths": []},
+                "maintain": {"completed_at": "2026-01-20T10:00:00Z", "domain": "memory",
+                             "changed_paths": ["MEMORY.md"]},
+            }
+            worker = {
+                "live": False, "error": "provider unavailable", "log_path": str(root / "worker.log"),
+                "failures": {"all": {"next_retry_at": "2026-02-02T11:00:00Z", "error": "provider unavailable"}},
+                "maintenance_failure": {"next_retry_at": "2026-02-02T12:00:00Z", "error": "cleanup failed"},
+            }
+            with (
+                patch("rightmemory.curation_worker.CurationWorker.status", return_value=worker),
+                patch("rightmemory.learning_service.LearningService.latest_completions", return_value=latest),
+            ):
+                section, issues = collect_curation_section(root)
+
+            self.assertFalse((root / ".runtime").exists())
+            self.assertEqual(section.state, "needs recovery")
+            self.assertIn("last Update (all): no changes at 2026-02-01T10:00:00Z", section.detail)
+            self.assertIn("last Maintenance (memory): saved changes", section.detail)
+            self.assertIn("maintenance: review, weekly off, due", section.detail)
+            self.assertIn("2026-02-02T11:00:00Z", section.detail)
+            self.assertIn("2026-02-02T12:00:00Z", section.detail)
+            self.assertTrue(any("cleanup failed" in issue for issue in issues))
+
     def test_semantic_operation_status_shows_failed_effect_as_pending(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
@@ -681,23 +714,24 @@ class StatusDashboardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
             self._init_repo_with_upstream(root)
+            marker = SemanticOperationStore(root)._outstanding_path("interrupted-start")
+            marker.parent.mkdir(parents=True)
+            marker.write_text(json.dumps({"operation_id": "interrupted-start"}), encoding="utf-8")
             before = sorted(path.relative_to(root) for path in root.rglob("*"))
 
             with patch("rightmemory.status._run_git", wraps=status_module._run_git) as run_git:
-                collect_status(
+                status = collect_status(
                     root,
                     sync_collector=None,
                     watch_collector=lambda memory_root: ([], []),
-                    insight_collector=lambda memory_root: None,
-                    curation_collector=lambda memory_root: (
-                        [],
-                    ),
-                    operation_collector=lambda memory_root: (None, []),
+                    insight_collector=lambda memory_root: SectionStatus(name="insight", state="idle"),
                 )
 
             after = sorted(path.relative_to(root) for path in root.rglob("*"))
 
         self.assertEqual(after, before)
+        self.assertIsNone(status.curation.issue)
+        self.assertEqual(status.operations.state, "settled")
         commands = [call.args[1:] for call in run_git.call_args_list]
         self.assertFalse(any(command and command[0] in {"fetch", "pull", "push"} for command in commands))
 

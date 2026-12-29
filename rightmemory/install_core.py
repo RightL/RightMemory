@@ -2,15 +2,20 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from . import config
+from .codex_setup import CodexSetupPlan, plan_codex_setup
 from .learning import learning_files, learning_validation_errors
 from .platform import prepare_command
 
@@ -53,6 +58,74 @@ class InstallTarget:
     git_layout_error: str | None = None
 
 
+@dataclass(frozen=True)
+class TeamSetup:
+    template: Path
+    maintenance: str | None
+    yes: bool
+    check_writes: bool
+
+
+def _confirm(question: str) -> bool:
+    try:
+        answer = input(f"{question} [y/N] ").strip().lower()
+    except EOFError:
+        raise InstallError("no input available. Review the settings and pass --yes to confirm.") from None
+    if answer not in {"", "y", "yes", "n", "no"}:
+        raise InstallError("expected yes or no. No changes made.")
+    return answer in {"y", "yes"}
+
+
+def _team_config(setup: TeamSetup) -> str:
+    source = _read_utf8(setup.template)
+    curation = tomllib.loads(source).get("curation", {})
+    if isinstance(curation, dict) and "maintenance" in curation:
+        raise InstallError("omit [curation.maintenance] from the shared template. Each user chooses at setup.")
+
+    # Validate before touching the selected root, runtime, skills or Codex.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        path = root / "rightmemory.toml"
+        path.write_bytes(source.encode("utf-8"))
+        roles = {role: config.load_config(role, root) for role in sorted(config.RUNTIME_ROLES)}
+        retrieve = roles["retrieve"]
+        if retrieve.sync.enabled:
+            raise InstallError("Disable sync in the team template. Configure a private Git upstream "
+                               "for this memory root before enabling sync.")
+        if not retrieve.embedding or not retrieve.retrieve_decision:
+            raise InstallError("--config requires embedding retrieval with [retrieve.embedding] and [retrieve.decision]")
+        for role in ("retrieve", "update", "curation-parent", *config.CURATOR_ROLES):
+            agent = roles[role].agent_cli
+            if not agent or agent.provider != "codex" or not agent.model:
+                raise InstallError(f"--config requires a Codex model for {role}. "
+                                   "Set [retrieve.agent_cli] for fallback and [update.agent_cli] for writing.")
+        config.load_curation_batch_config(root)
+        config.load_curation_history_config(root)
+        config.load_curation_token_limits(root)
+        config.load_insight_watch_config(root)
+        config.load_pruner_config(root)
+
+        print(f"Team settings from {setup.template}")
+        print("  Enable RightMemory across all Codex projects, with one personal memory store.")
+        print(f"  Embedding and ranking send queries and source text to {retrieve.embedding.url}")
+        print(f"  Decision sends queries and complete candidate entries to {retrieve.retrieve_decision.url}")
+        print(f"  Codex uses {roles['update'].agent_cli.model} for updates and {retrieve.agent_cli.model} "
+              "if retrieval services fail.")
+        print("  Updates run automatically. Maintenance can rewrite or delete stored information.")
+        print("  Choose review to be notified when cleanup is due, or automatic to allow changes.")
+        mode = setup.maintenance
+        if mode is None:
+            automatic = not setup.yes and _confirm("Allow automatic maintenance without reviewing each cleanup?")
+            mode = "automatic" if automatic else "review"
+        print(f"  Maintenance mode = {mode} (150% size trigger, weekly maintenance off)")
+        if setup.check_writes:
+            print("  Test Update and Maintenance in a disposable store using your Codex allowance.")
+        text = source + f'\n\n[curation.maintenance]\nmode = "{mode}"\nweekly = false\n'
+        path.write_bytes(text.encode("utf-8"))
+        config.load_curation_maintenance_config(root)
+        return text
+
+
 class Installer:
     def __init__(self, repo_root: Path, mode: str, memory_root: Path, skills_targets: list[Path]):
         self.repo_root = repo_root
@@ -72,28 +145,91 @@ class Installer:
             self.runtime_command = self.runtime_bin_dir / "rightmemory"
         self.runtime_venv = self.runtime_home / "venv"
         self.runtime_python: Path | None = None
+        stamp = self.memory_root / ".runtime" / "install.stamp"
+        self.codex_mcp = mode == "cli-agent" and stamp.is_file() and not stamp.is_symlink() and (
+            "codex_mcp=true" in _read_utf8(stamp).splitlines()
+        )
 
-    def run(self) -> None:
+    def run(self, *, team: TeamSetup | None = None) -> None:
         self._require_valid_learning()
         target = self._inspect_target()
         self._print_layout()
         self._require_complete_existing_target(target)
         self._require_installable_tasks(allow_running_configured=True)
+        if team:
+            config_text, codex = self._prepare_team_setup(target, team)
+            self.codex_mcp = True
 
         with self._curation_install_boundary() as worker_was_running:
             self._require_installable_tasks()
+            if team:
+                # The operator may have left the preview open while another install completed.
+                self._require_fresh_team_root(self._inspect_target())
+                # Avoid leaving a bootstrapped root on a package installation failure.
+                self._install_runtime()
+                codex.require_current()
+                self._require_fresh_team_root(self._inspect_target())
+                destination = self.memory_root / "rightmemory.toml"
+                fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(config_text.encode("utf-8"))
+                print(f"  [new]     {destination}")
             if target.kind == "new":
                 self._bootstrap_state()
             else:
                 self._preserve_existing_state()
             (self.memory_root / "insight_logs").mkdir(parents=True, exist_ok=True)
             self._ensure_memory_git()
-            self._install_runtime()
+            if not team:
+                self._install_runtime()
             self._install_skills()
+            if team:
+                try:
+                    codex.apply()
+                except (OSError, ValueError) as exc:
+                    raise InstallError(
+                        f"The memory root is already initialized, but Codex setup failed. {exc}\n"
+                        "Check the current Codex files and manually add only the missing changes "
+                        "from the preview above. Preserve existing settings. Do not rerun --config."
+                    ) from exc
             self._warn_if_command_not_on_path()
             self._write_install_stamp()
         self._restart_curation_worker(worker_was_running)
+        if team:
+            self._check_team_setup(team.check_writes)
         self._print_next_steps()
+
+    def _require_fresh_team_root(self, target: InstallTarget) -> None:
+        if target.git_layout_error:
+            raise InstallError(f"unsupported RightMemory target: {target.git_layout_error}")
+        if target.kind != "new" or os.path.lexists(self.memory_root / "rightmemory.toml"):
+            raise InstallError("--config is for a fresh memory root only. Reinstall without --config "
+                               "to preserve the existing root and settings.")
+
+    def _prepare_team_setup(self, target: InstallTarget, team: TeamSetup) -> tuple[str, CodexSetupPlan]:
+        if self.mode != "cli-agent":
+            raise InstallError("--config requires --mode cli-agent")
+        self._require_fresh_team_root(target)
+        python = self.runtime_venv / ("Scripts/python.exe" if self.is_windows else "bin/python")
+        codex = plan_codex_setup(self.memory_root, python)
+        print(codex.preview())
+        text = _team_config(team)
+        if not team.yes and not _confirm("Install and apply these changes to Codex?"):
+            raise InstallError("installation cancelled. No changes made.")
+        return text, codex
+
+    def _check_team_setup(self, check_writes: bool) -> None:
+        assert self.runtime_python is not None
+        command = [str(self.runtime_python), "-I", "-X", "utf8", "-m", "rightmemory.setup_check",
+                   "--root", str(self.memory_root)]
+        if check_writes:
+            command.append("--check-writes")
+        print("Checking the installed setup...", flush=True)
+        if _run(command).returncode:
+            retry = ("& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in command)
+                     if self.is_windows else shlex.join(command))
+            raise InstallError("installation completed, but the setup check failed. "
+                               f"Run this command to check again:\n{retry}")
 
     def _require_valid_learning(self) -> None:
         diagnostics = learning_validation_errors(self.memory_root)
@@ -470,6 +606,8 @@ class Installer:
                 ("maintain-pursuit-map", "maintain-pursuit-map"),
                 ("rightmemory-manager", "rightmemory-manager"),
             ):
+                if self.codex_mcp and skill_name == "rightmemory-auto-orchestrator":
+                    continue
                 self._install_skill(
                     self.repo_root / "skills" / source_directory / "SKILL.md",
                     skill_name,
@@ -553,6 +691,8 @@ class Installer:
             datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             + f"\nmode={self.mode}\nrepo={self.repo_root}\n"
         )
+        if self.codex_mcp:
+            stamp += "codex_mcp=true\n"
         install_stamp = runtime_dir / "install.stamp"
         _write_utf8(install_stamp, stamp)
         print(f"  [refresh] {install_stamp}")
@@ -568,6 +708,12 @@ class Installer:
             f"  1. Open {self.memory_root}{separator}MEMORY.md and "
             f"{self.memory_root}{separator}PURSUITS.md and replace the examples with your own state."
         )
+        if self.codex_mcp:
+            print("  2. Restart Codex to load the global RightMemory MCP connection.")
+            print("  3. Run rightmemory status to check progress.")
+            print(f"     Installed command: {self.runtime_command}")
+            print("Reinstall with --mode cli-agent and the same paths, omitting --config.")
+            return
         if self.mode == "assistant":
             print("  2. Enable the installed rightmemory-assistant skill in your assistant.")
             print("     Memory, guidance, and work-skills maintenance skills are installed alongside it.")
@@ -697,11 +843,18 @@ def _resolved_path(path: str | Path) -> Path:
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="install.ps1" if os.name == "nt" else "install.sh",
-        usage="%(prog)s [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]",
     )
     parser.add_argument("--mode", choices=("assistant", "cli-agent", "standalone"), default="standalone")
-    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--config", type=Path, help="team TOML template for a fresh cli-agent install with Codex")
+    parser.add_argument("--maintenance", choices=("review", "automatic"))
+    parser.add_argument("--yes", action="store_true", help="confirm global Codex setup (maintenance defaults to review)")
+    parser.add_argument("--check-writes", action="store_true", help="also use Codex to test writes on a disposable root")
+    parser.add_argument("paths", nargs="*", help="optional memory root and skills target")
     args = parser.parse_args(argv)
+    if args.config and args.mode != "cli-agent":
+        parser.error("--config requires --mode cli-agent")
+    if not args.config and (args.maintenance or args.yes or args.check_writes):
+        parser.error("--maintenance, --yes and --check-writes require --config")
     if len(args.paths) not in {0, 2}:
         parser.error("provide either no paths or both <memory-root> and <skills-target>")
     if args.mode == "assistant" and not args.paths:
@@ -724,8 +877,16 @@ def main(argv: list[str] | None = None) -> int:
                 _resolved_path(home / ".claude" / "skills"),
             ]
         repo_root = Path(__file__).resolve().parents[1]
-        Installer(repo_root, args.mode, memory_root, skills_targets).run()
-    except InstallError as exc:
+        installer = Installer(repo_root, args.mode, memory_root, skills_targets)
+        if not args.paths and (args.config or installer.codex_mcp):
+            codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+            installer.skills_targets = [_resolved_path(codex_home / "skills")]
+        if args.config:
+            team = TeamSetup(_resolved_path(args.config), args.maintenance, args.yes, args.check_writes)
+            installer.run(team=team)
+        else:
+            installer.run()
+    except (InstallError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

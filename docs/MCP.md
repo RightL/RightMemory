@@ -4,6 +4,18 @@ For native assistant execution, use `rightmemory assistant --root /absolute/memo
 
 The `rightmemory mcp` server described below keeps the existing internal role backend and its ordinary-agent contract.
 
+For a new [Codex team installation](../README.md#joining-a-team-that-uses-codex),
+the installer previews and registers `mcp_servers.rightmemory` in the active
+Codex home. It uses the installed Python by absolute path, sets the working
+directory and `RIGHTMEMORY_ROOT` to the personal store, and appends the usage
+instruction to the active global guidance file. A conflicting registration
+stops setup. Restart Codex after confirming these changes. Skip manual
+registration and the daily CLI skill in that setup.
+
+Internal Codex role threads disable the named `rightmemory` server on start,
+fork and resume so they cannot call back into the same memory workflow.
+The optional text filter disables all MCP servers for its own thread.
+
 RightMemory exposes a local MCP stdio server for ordinary agent work using the official MCP Python SDK v2:
 
 ```bash
@@ -49,6 +61,12 @@ Tool and parameter descriptions carry the ordinary-agent contract. An internal M
 Capture favors useful evidence before demanding a settled general rule. Preserve scope and uncertainty, and capture distinct later occurrences when they add evidence. Pending candidates participate in relevant retrieval. At parent publication, the program records processing for all three domains and removes the fully processed raw sources. Useful cases or experiences remain where the curators retained them.
 
 Configured submission wakes the curation worker. Successful ordinary submission returns empty success without candidate identifiers or routine curation state. Retrieval returns relevant context and actionable warnings, without routine curation notices. Failures and partial success that require attention remain visible. Acceptance of a submission confirms capture; publication can be inspected through the CLI.
+
+Retrieval can also wake the worker after a restart or when configured
+maintenance needs a fresh check. In review mode, a later retrieval offers
+one reminder per outstanding condition. The worker checks sizes in the
+background, and the reminder itself makes no changes. See
+[maintenance settings](../README.md#curation-execution-and-recovery).
 
 Native assistant MCP also exposes `rightmemory_begin_curation` and `rightmemory_complete_curation` for the parent task. Update selects all three domains. Maintain can select all three or a single domain. Use `rightmemory_begin_curation_worker` to prepare each selected domain in the shared worktree. Record its result with `rightmemory_complete_curation_worker`, using the task ID, domain, and attempt returned by preparation. The parent reviews the combined result, commits any changes, and calls `rightmemory_complete_curation` to publish it.
 
