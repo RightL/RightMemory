@@ -96,6 +96,29 @@ proceeds without waiting for another batch to accumulate.
 
 ## Native and Configured Execution
 
+The settings file selects models and optional retrieval services independently
+of the host application. Registering one store across all Codex projects is
+a separate choice because it changes global settings. The preview identifies
+services that receive source text. Each user can choose whether maintenance
+may edit or delete content automatically.
+
+A configured parent runs domain work through the configured role backends.
+Using a host subagent here could bypass the chosen model or reasoning effort.
+Native parents retain host delegation. Approval reminders identify the store
+that triggered them so a project profile cannot redirect the cleanup.
+
+The existing configured worker owns maintenance readiness. Retrieval supplies
+the published commit it already read, so unchanged stores can skip another
+count. A single domain reaching $150\%$ of its own limit justifies a joint
+review because the best place to keep an item can change across domains.
+Weekly checks are optional. Both triggers use normal activity, which lets an
+offline machine catch up once without a separate scheduler.
+
+Ready updates go first. A failed automatic review has an independent retry
+deadline and can release its own unpublished claim once execution has stopped.
+This keeps new evidence moving while preserving unpublished edits, live work
+and prepared results for recovery.
+
 Ordinary MCP confirms capture at the local Git commit. A temporary Git index
 isolates the single new evidence file from staged edits without checking out
 the entire repository. When local learning files differ from the base, a

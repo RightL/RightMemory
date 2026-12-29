@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -17,6 +18,8 @@ from rightmemory.learning import (
     LEARNING_DOMAINS, learning_batch_candidate_ids, learning_claims, list_learning_candidates,
 )
 from rightmemory.curation_cli import main as curate_main, submit_main
+from rightmemory.curation_budget import CurationBudgetExceededError
+from rightmemory.curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE
 from rightmemory.curation_worker import CurationWorker
 from rightmemory.learning_coordinator import LearningCoordinator
 from rightmemory.learning_service import (
@@ -208,6 +211,9 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self._git("commit", "-m", "curate evidence", cwd=worktree)
 
     def _finish_children(self, task):
+        if task["executor"] == "configured":
+            with self._configured_executor(lambda *_: "No change"):
+                return [self.service.run_child(task["task_id"], domain) for domain in task["children"]]
         completed = []
         for domain in task["children"]:
             child = self.service.begin_child(task["task_id"], domain)
@@ -672,10 +678,43 @@ class LearningServiceTests(IsolatedWriteTestBase):
         writer = AssistantWriteManager(self.root, role="curation-parent")
         operation = SemanticOperationStore(self.root).read(writer.read(task["task_id"]).operation_id)
         self.assertEqual(operation.phase, "prepared")
+        self.assertEqual(self.service.latest_completions(), {})
         self.assertFalse((self.root / "learning/experiences/case.md").exists())
         completed = LearningService(self.root).complete(task["task_id"])
         self.assertEqual(completed["output"], "Retained a case")
         self.assertEqual(completed["status"], "completed")
+        self.assertEqual(self.service.latest_completions()["update"]["changed_paths"], ["learning/experiences/case.md"])
+
+    def test_latest_local_publications_survive_replay_and_focused_maintenance(self):
+        self._submit()
+        update = self.service.begin()
+        self._finish_children(update)
+        finished = self.service.complete(update["task_id"])
+        full = self.service.begin("all", mode="maintain")
+        self._finish_children(full)
+        full_result = self.service.complete(full["task_id"])
+        focused = self.service.begin("guidance", mode="maintain")
+        self._finish_children(focused)
+        self.service.complete(focused["task_id"])
+        self.service.complete(full["task_id"])
+
+        latest = LearningService(self.root).latest_completions()
+        self.assertEqual(latest["update"]["changed_paths"], [])
+        self.assertEqual(latest["update"]["completed_at"], finished["completed_at"])
+        self.assertEqual(latest["maintain"]["domain"], "guidance")
+        self.assertEqual(latest["maintain_all"]["completed_at"], full_result["completed_at"])
+        self.assertEqual(latest["maintain_all"]["domain"], "all")
+
+    def test_status_index_failure_does_not_block_completion(self):
+        self._submit()
+        task = self.service.begin()
+        self._finish_children(task)
+        (self.root / ".runtime/learning/latest.json").mkdir()
+        with self.assertLogs("rightmemory.learning_service", level="WARNING"):
+            result = self.service.complete(task["task_id"])
+        self.assertEqual(result["status"], "completed")
+        self.assertFalse(learning_claims(self.root))
+        self.assertEqual(self.service.complete(task["task_id"])["landed_commit"], result["landed_commit"])
 
     def test_lost_reply_after_publication_is_recovered_by_status(self):
         self._submit()
@@ -979,6 +1018,124 @@ class LearningServiceTests(IsolatedWriteTestBase):
         maintenance = self.service.begin("skills", mode="maintain", scope="older cases")
         self.assertEqual(maintenance["mode"], "maintain")
         self.assertNotEqual(maintenance["task_id"], active["task_id"])
+
+    def _automatic_maintenance(self, *, weekly=False):
+        config = self.root / "rightmemory.toml"
+        with config.open("a", encoding="utf-8") as handle:
+            handle.write('\n[curation.maintenance]\nmode = "automatic"\n')
+            handle.write("weekly = true\n" if weekly else "\n[curation.token_limits]\nmemory = 1\n")
+        if weekly:
+            os.utime(config, (0, 0))
+        return self.service.begin(mode="maintain", scope=AUTOMATIC_MAINTENANCE_SCOPE, _executor="configured")
+
+    def test_over_budget_automatic_maintenance_can_yield_without_publishing_or_losing_edits(self):
+        task = self._automatic_maintenance()
+        candidate = self._submit()
+        task_id = task["task_id"]
+        original = (self.root / "MEMORY.md").read_text(encoding="utf-8")
+        edited = original.replace("initial memory", "incomplete proposal")
+        self._finish_children(task)
+        self._commit(task, "MEMORY.md", edited)
+        with self.assertRaises(CurationBudgetExceededError):
+            self.service._finish_task(task_id, from_runner=True)
+        self.assertTrue(self.service.yield_failed_maintenance(task_id))
+        self.assertEqual((Path(task["worktree"]) / "MEMORY.md").read_text(encoding="utf-8"), edited)
+        self.assertEqual((self.root / "MEMORY.md").read_text(encoding="utf-8"), original)
+        self.assertEqual(self.service.status(task_id)["status"], "superseded")
+        self.assertFalse(SemanticOperationStore(self.root).list_outstanding_records())
+        update = self.service.begin()
+        self.assertEqual(self.service.coordinator.current_claim("all").candidate_ids, (candidate,))
+        self.assertFalse(self.service.yield_failed_maintenance(task_id))
+        self.assertFalse(self.service.yield_failed_maintenance(update["task_id"]))
+        self._finish_children(update)
+        self.assertEqual(self.service.complete(update["task_id"])["status"], "completed")
+
+    def test_ready_update_preempts_automatic_claim_then_worker_reviews_all_three_domains_once(self):
+        relative = "learning/guidance/workshop.md"
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Practice\n\n" + " word" * 20, encoding="utf-8")
+        self._git("add", "-f", "--", relative)
+        self._git("commit", "-m", "record guidance")
+        with (self.root / "rightmemory.toml").open("a", encoding="utf-8") as handle:
+            handle.write('\n[curation.maintenance]\nmode = "automatic"\n[curation.token_limits]\nguidance = 10\n')
+        self._submit()
+        attempted = self.service.begin(mode="maintain", scope=AUTOMATIC_MAINTENANCE_SCOPE, _executor="configured")
+        self.assertEqual(attempted["status"], "not_ready")
+        self.assertFalse(learning_claims(self.root))
+        calls = []
+
+        def turn(config, mode, task_id):
+            calls.append((mode, config.role))
+            if config.role == "curation-parent":
+                for domain in LEARNING_DOMAINS:
+                    self.service.run_child(task_id, domain)
+                if mode == "maintain":
+                    self._git("add", "--", relative, cwd=config.memory_root)
+                    self._git("commit", "-m", "reduce guidance", cwd=config.memory_root)
+            elif mode == "maintain" and config.role == "guidance-curator":
+                (config.memory_root / relative).write_text("# Practice\n", encoding="utf-8")
+            return "Reviewed"
+
+        worker = CurationWorker(self.root)
+        with self._configured_executor(turn), patch.object(worker, "_wait_for_work", side_effect=AssertionError):
+            self.assertEqual(worker.run(self.service), 0)
+        self.assertEqual(calls, [
+            (mode, role) for mode in ("update", "maintain")
+            for role in ("curation-parent", "update", "guidance-curator", "skills-curator")
+        ])
+        self.assertFalse(learning_claims(self.root))
+        self.assertEqual(self.service.latest_completions()["maintain_all"]["changed_paths"], [relative])
+        self.assertFalse(worker.status()["error"])
+
+    def test_automatic_maintenance_only_yields_after_parent_and_child_stop(self):
+        task = self._automatic_maintenance()
+        task_id = task["task_id"]
+        record = self.service._task(task_id)
+        for lease in (self.service._lease(record), self.service._child_lease(record, "guidance")):
+            lease.acquire()
+            try:
+                self.assertFalse(self.service.yield_failed_maintenance(task_id))
+            finally:
+                lease.release()
+        with self.assertRaisesRegex(ValueError, "worker-run"):
+            self.service.begin_child(task_id, "memory")
+        child = self.service.begin_child(task_id, "memory", _executor="configured")
+        with self.assertRaisesRegex(RuntimeError, "worker-run"):
+            self.service.complete_child(task_id, "memory", child["attempt"])
+        self.assertEqual(self.service.coordinator.current_claim("all").task_id, task_id)
+        self.assertTrue(self.service.yield_failed_maintenance(task_id))
+        self.assertFalse(Path(task["worktree"]).exists())
+        self.assertFalse(learning_claims(self.root))
+
+    def test_failed_maintenance_never_releases_a_foreign_or_manual_task(self):
+        task = self.service.begin(mode="maintain", scope="review existing material", _executor="configured")
+        self.assertFalse(self.service.yield_failed_maintenance(task["task_id"]))
+        self._finish_children(task)
+        self.service._finish_task(task["task_id"], from_runner=True)
+        task = self._automatic_maintenance()
+        foreign = LearningCoordinator(load_sync_config(self.root), holder_id="b" * 32)
+        claim = self.service.coordinator.current_claim("all")
+        with self.assertRaises(LearningClaimLost):
+            foreign.release(claim)
+        replacement = foreign.claim("all", mode="maintain", replace_token=claim.token).claim
+        self.assertFalse(self.service.yield_failed_maintenance(task["task_id"]))
+        self.assertFalse(self.service.yield_failed_maintenance(replacement.task_id))
+        self.assertEqual(learning_claims(self.root), (replacement,))
+
+    def test_failed_automatic_maintenance_keeps_prepared_edits_for_completion(self):
+        task = self._automatic_maintenance(weekly=True)
+        self._finish_children(task)
+        self._commit(task, "learning/experiences/case.md", "# Rehearsal\n\nA useful technique.\n")
+        with patch.object(LearningCoordinator, "finalize", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.service._finish_task(task["task_id"], from_runner=True)
+        self.assertFalse(self.service.yield_failed_maintenance(task["task_id"]))
+        self.assertEqual(self.service.coordinator.current_claim("all").task_id, task["task_id"])
+        completed = self.service.run(mode="maintain", scope=AUTOMATIC_MAINTENANCE_SCOPE)
+        self.assertEqual(completed["task_id"], task["task_id"])
+        self.assertEqual(completed["changed_paths"], ["learning/experiences/case.md"])
+        self.assertFalse(self.service.yield_failed_maintenance(task["task_id"]))
 
     def test_memory_maintenance_uses_shared_writer_without_consuming_candidates(self):
         candidate_id = self._submit()

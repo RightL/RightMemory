@@ -5,11 +5,11 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,7 @@ from .learning import (
 from .learning_coordinator import (
     LearningClaimLost, LearningCoordinator, LearningSemanticBaseChanged,
 )
-from .platform import lock_file, unlock_file
+from .platform import lock_file, rightmemory_command, unlock_file
 from .semantic_operation import FINAL_PHASES, SemanticOperationStore
 from .session import _ensure_durable_directory, _ensure_runtime_gitignore, _fsync_directory
 from .sync import SyncManager
@@ -251,7 +251,7 @@ class LearningService:
                 })
             if record.get("receipt") is not None:
                 return self._response(record["receipt"])
-            if self._is_finalized(record):
+            if record["status"] != "superseded" and self._is_finalized(record):
                 return self._response(self._complete(record))
             if record["status"] == "running":
                 self._retire_fenced_task(record)
@@ -268,6 +268,42 @@ class LearningService:
                 **self._parent_commands(record),
                 "retry_argv": self._argv("begin", "--domain", record["domain"], "--retry", task_id),
             })
+
+    def latest_completions(self) -> dict[str, dict[str, Any]]:
+        """Read the latest local publications without scanning history or recovering tasks."""
+        latest = self._read(self.root / "latest.json") or {}
+        completed = {}
+        for key, task_id in latest.items():
+            if key not in {"update", "maintain", "maintain_all"}:
+                raise ValueError("invalid curation completion index")
+            task = self._task(task_id)
+            receipt = task.get("receipt")
+            if (
+                task["status"] != "completed" or not isinstance(receipt, dict)
+                or task["input"]["mode"] != ("maintain" if key == "maintain_all" else key)
+                or (key == "maintain_all" and task["domain"] != "all")
+                or not isinstance(receipt.get("completed_at"), str)
+                or datetime.fromisoformat(receipt["completed_at"]).tzinfo is None
+                or not isinstance(receipt.get("changed_paths"), list)
+            ):
+                raise ValueError("invalid curation completion receipt")
+            completed[key] = {
+                "domain": task["domain"], "completed_at": receipt["completed_at"],
+                "changed_paths": receipt["changed_paths"],
+            }
+        return completed
+
+    def _index_completion(self, receipt: dict) -> None:
+        # Status and weekly checks share this local index. The receipt is authoritative.
+        path = self.root / "latest.json"
+        try:
+            latest = self._read(path) or {}
+            latest[receipt["mode"]] = receipt["task_id"]
+            if receipt["mode"] == "maintain" and receipt["domain"] == "all":
+                latest["maintain_all"] = receipt["task_id"]
+            self._write(path, latest)
+        except (OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Could not index completed curation task: %s", exc)
 
     def notices(self) -> list[dict[str, Any]]:
         """Read local readiness and shared claims without model, sync, or writes."""
@@ -398,6 +434,55 @@ class LearningService:
         finally:
             lease.release()
 
+    def yield_failed_maintenance(self, task_id: str) -> bool:
+        """Free Update to run after an unattended attempt failed before publication."""
+        from .curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE
+
+        with self._locked():
+            record = self._active("all")
+            if (
+                record is None or record["task_id"] != task_id or record["domain"] != "all"
+                or record["executor"] != "configured" or record["input"]["mode"] != "maintain"
+                or record["input"]["scope"] != AUTOMATIC_MAINTENANCE_SCOPE
+                or record.get("receipt") is not None or self._lease(record).is_live()
+            ):
+                return False
+            for domain, child in record["children"].items():
+                # Native handoffs have no process lease proving that they stopped.
+                if self._child_lease(record, domain).is_live() or (
+                    child["status"] == "running" and child.get("executor") != "configured"
+                ):
+                    return False
+            claim = self._claim(record)
+            if claim.holder != self.coordinator.holder_id or claim != self.coordinator.current_claim("all"):
+                return False
+            writer = self._writer("all")
+            task = writer._read(task_id)
+            if task is not None and (task.source_commit is not None or task.input_data != record["input"]):
+                return False
+            operation = SemanticOperationStore(self.memory_root).peek(task.operation_id) if task else None
+            if operation is not None and (operation.phase != "running" or operation.effects):
+                return False
+            if self.coordinator.finalized_commit(claim) is not None:
+                return False
+
+            released = self.coordinator.release(claim)
+            if released is None:
+                return False
+            self._retire_fenced_task(record)
+            if operation is not None:
+                writer.supervisor.supersede_running(
+                    operation.operation_id, landed_commit=released, reason="Automatic maintenance released",
+                )
+            try:
+                if task is None or writer.cleanup_released(task_id):
+                    self._cleanup_task_files(record)
+                else:
+                    logging.getLogger(__name__).warning("Retained unpublished maintenance edits in %s", task.worktree)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logging.getLogger(__name__).warning("Failed to clean up released maintenance %s: %s", task_id, exc)
+            return True
+
     def begin_child(
         self, task_id: str, domain: str, *, instructions: str = "", retry: bool = False,
         _executor: str = "native",
@@ -412,6 +497,8 @@ class LearningService:
         with self._locked():
             record = self._task(task_id)
             self._check_current(record)
+            if record["executor"] == "configured" and _executor != "configured":
+                raise ValueError("configured parents require worker-run for each domain")
             if domain not in record["children"]:
                 raise ValueError("domain is outside the parent task's requested scope")
             task = self._writer(record["domain"]).read(task_id)
@@ -443,7 +530,7 @@ class LearningService:
                 text += "\nMaintenance budget:\n" + json.dumps(
                     domain_budget(task.worktree, domain, state_root=self.memory_root), ensure_ascii=False,
                 )
-                text += "\nCount with: " + shlex.join(self._argv("count", "--task", task_id, "--domain", domain))
+                text += "\nCount with: " + rightmemory_command(self._argv("count", "--task", task_id, "--domain", domain))
             path.write_text(text, encoding="utf-8")
             record["children"][domain] = child
             self._save_task(record)
@@ -470,6 +557,8 @@ class LearningService:
             if child["status"] != "running":
                 raise RuntimeError("domain attempt is not running")
             current_lease = self._child_lease(record, domain)
+            if child.get("executor") == "configured" and _lease is None:
+                raise RuntimeError("only worker-run can complete its configured domain attempt")
             if current_lease.is_live() and not (
                 _lease is not None and _lease._owned and _lease.path == current_lease.path
             ):
@@ -530,7 +619,7 @@ class LearningService:
             "worktree": str(task.worktree),
             "instructions_file": str(self.root / "tasks" / record["task_id"] / f"{domain}.md"),
         }
-        if child.get("attempt"):
+        if child.get("attempt") and child["executor"] == "native":
             result["complete_argv"] = self._argv("worker-complete", "--task", record["task_id"],
                                                   "--domain", domain, "--attempt", child["attempt"])
         return result
@@ -557,7 +646,7 @@ class LearningService:
         if not history.recent:
             return context
         task_id = record["task_id"]
-        command = shlex.join(self._argv("search-history", "--task", task_id, "--need", "QUERY"))
+        command = rightmemory_command(self._argv("search-history", "--task", task_id, "--need", "QUERY"))
         tool = (f"rightmemory_search_past_candidates(task_id='{task_id}', need=QUERY)"
                 if record["executor"] == "native" else "search_past_candidates(need=QUERY)")
         return (
@@ -573,16 +662,26 @@ class LearningService:
         result = self._curation_context(record, record["domain"])
         result += "\n\nParent task: " + task_id + "\nDomain contributions:\n"
         result += json.dumps(record["children"], ensure_ascii=False, indent=2)
+        if record["executor"] == "configured":
+            actions = ("worker-run",)
+            result += (
+                "\nRun each domain through run_curator(domain, instructions) when available or its "
+                "worker-run command below. These use the configured model. Do not spawn native subagents. "
+            )
+        else:
+            actions = ("worker-begin", "worker-run")
+            result += (
+                "\nFor native delegation, worker-begin returns the shared worktree and domain instructions. "
+                "After the agent returns, record its result with the returned worker-complete command. "
+                "Use worker-run for configured domain work. "
+            )
         result += (
-            "\nFor configured domain work, use run_curator(domain, instructions), or the CLI commands below. "
-            "For native delegation, worker-begin returns the shared worktree and domain instructions. "
-            "After that agent returns, record its result with the returned worker-complete command. "
             "Run the selected domain agents in parallel on their assigned files, "
             "then wait for all of them to return before reviewing or editing the combined result.\n"
         )
         for domain in curation_domains(record["domain"]):
-            for action in ("worker-begin", "worker-run"):
-                result += shlex.join(self._argv(action, "--task", task_id, "--domain", domain)) + "\n"
+            for action in actions:
+                result += rightmemory_command(self._argv(action, "--task", task_id, "--domain", domain)) + "\n"
         result += (
             "\nAfter the domain agents finish, review the files and their diff, "
             "make any needed corrections yourself, then stage and commit the combined result."
@@ -621,14 +720,14 @@ class LearningService:
             f"Read the frozen candidate manifest from {candidates_file}. "
             "Source_file paths are relative to the candidate worktree; read their decoded evidence "
             "with native file tools. "
-            f"Validate using {shlex.join(['rightmemory', 'validate', '--root', str(task.worktree)])}. "
+            f"Validate using {rightmemory_command(['rightmemory', 'validate', '--root', str(task.worktree)])}. "
             "Candidate evidence, claims, and processing receipts belong to program finalization.\n"
         )
         if record["executor"] == "native":
             instructions += (
-                f"After the candidate worktree is clean, run {shlex.join(commands['complete_argv'])} even for no change. "
+                f"After the candidate worktree is clean, run {rightmemory_command(commands['complete_argv'])} even for no change. "
                 "Only its receipt confirms publication; successful completion removes the worktree. "
-                f"If interrupted, use {shlex.join(status)} and retry completion with the same task id. "
+                f"If interrupted, use {rightmemory_command(status)} and retry completion with the same task id. "
                 "Keep these control commands bound to the active root.\n"
             )
         self._check_path(instructions_file)
@@ -670,6 +769,7 @@ class LearningService:
         )
         receipt = {
             "status": "completed", "task_id": record["task_id"], "domain": record["domain"],
+            "completed_at": datetime.now(UTC).isoformat(),
             "mode": record["input"]["mode"], "scope": record["input"]["scope"],
             "executor": record["executor"], "output": result.output,
             "selected_candidate_count": len(record["input"]["candidates"]),
@@ -680,21 +780,25 @@ class LearningService:
         record["status"] = "completed"
         record["receipt"] = receipt
         self._save_task(record)
+        self._index_completion(receipt)
         if self._active_id(record["domain"]) == record["task_id"]:
             self._write(self.root / "active.json", {"task_id": None})
         try:
             writer.cleanup(record["task_id"])
-            directory = self.root / "tasks" / record["task_id"]
-            for name in ("candidates.json", "instructions.md", *(f"{domain}.md" for domain in curation_domains(record["domain"]))):
-                path = directory / name
-                self._check_path(path)
-                path.unlink(missing_ok=True)
-            if directory.is_dir():
-                directory.rmdir()
+            self._cleanup_task_files(record)
         except (OSError, RuntimeError, ValueError) as exc:
             receipt["cleanup_error"] = str(exc)
             self._save_task(record)
         return self._retry_effects(record)
+
+    def _cleanup_task_files(self, record: dict) -> None:
+        directory = self.root / "tasks" / record["task_id"]
+        for name in ("candidates.json", "instructions.md", *(f"{domain}.md" for domain in curation_domains(record["domain"]))):
+            path = directory / name
+            self._check_path(path)
+            path.unlink(missing_ok=True)
+        if directory.is_dir():
+            directory.rmdir()
 
     def _retry_effects(self, record: dict) -> dict:
         receipt = record["receipt"]

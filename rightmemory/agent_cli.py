@@ -393,6 +393,7 @@ class CliAgentExecutor:
                     model=self.config.model,
                     reasoning_effort=self.config.reasoning_effort,
                     sandbox=_codex_sandbox(self.role),
+                    curation=self.curation_mode is not None,
                     on_thread_started=record_started if provider_session_id is None else None,
                     on_timing=record_timing,
                 )

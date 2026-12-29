@@ -256,6 +256,27 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.api_base, "https://api.example.com/anthropic")
         self.assertEqual(config.api_key, "token")
 
+    def test_cli_defaults_split_general_and_curation_roles_without_crossing_providers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "rightmemory.toml").write_text(
+                '[agent_cli]\nprovider="codex"\nmodel="general"\nreasoning_effort="medium"\n'
+                '[update.agent_cli]\nmodel="writer"\n'
+                '[pruner.agent_cli]\nprovider="claude"\n',
+                encoding="utf-8",
+            )
+            for role in ("retrieve", "insight", "historian", "shared-view-builder", "sync-reconciler"):
+                self.assertEqual(load_config(role, root).agent_cli, AgentCliConfig("codex", "general", "medium"))
+            for role in ("curation-parent", "update", "guidance-curator", "skills-curator"):
+                self.assertEqual(load_config(role, root).agent_cli, AgentCliConfig("codex", "writer", "medium"))
+            self.assertEqual(load_config("pruner", root).agent_cli, AgentCliConfig("claude"))
+            (root / "rightmemory.toml").write_text(
+                '[agent_cli]\nprovider="codex"\nmodel="general"\n'
+                '[insight.agent_cli]\nmodel="other"\n', encoding="utf-8",
+            )
+            for role in ("curation-parent", "update", "guidance-curator", "skills-curator"):
+                self.assertEqual(load_config(role, root).agent_cli, AgentCliConfig("codex", "general"))
+
     @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
     def test_agent_cli_default_provider_with_role_model(self):
         config_path = self._write_config(

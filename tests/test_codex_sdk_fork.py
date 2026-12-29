@@ -50,6 +50,8 @@ class FakeCodex:
         self.events = events
         self.unsubscribe_error = unsubscribe_error
         self.unarchive_error = unarchive_error
+        config = SimpleNamespace(model_extra={"mcp_servers": {"rightmemory": {"command": "synthetic"}}})
+        self._client = SimpleNamespace(request=Mock(return_value=SimpleNamespace(config=config)))
         self.fork_calls = []
         self.unarchive_calls = []
         self.unsubscribe_calls = []
@@ -111,6 +113,7 @@ def fake_sdk():
         invalid_request_error=FakeInvalidRequestError,
         reasoning_effort=lambda value: f"effort:{value}",
         thread_unsubscribe_response=object,
+        config_read_response=object,
     )
 
 
@@ -208,6 +211,7 @@ class CodexSdkForkTests(unittest.TestCase):
                         "cwd": str(Path("/memory/root")),
                         "model": "gpt-5.6-sol",
                         "sandbox": "read-only",
+                        "config": {"mcp_servers": {"rightmemory": {"enabled": False}}},
                     },
                 )
             ],

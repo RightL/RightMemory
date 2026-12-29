@@ -180,6 +180,7 @@ class RightMemoryRuntime:
         self._active_trace: DebugTrace | None = None
         self._sync_manager: SyncManager | None = None
         self._retrieve_sync_result: SyncResult | None = None
+        self._retrieved_head: str | None = None
         self._last_write_result: IsolatedWriteResult | None = None
         uses_codex_sdk = config.retrieve_filter is not None or (
             self._embedding_retriever is None
@@ -635,6 +636,7 @@ class RightMemoryRuntime:
                             self._trace("retrieval_filter_source_changed", attempt=attempt + 1)
                             continue
                     memory_commit = current_memory_head(self.config.memory_root)
+                    self._retrieved_head = memory_commit
                 break
             else:
                 raise RuntimeError("Memory changed during both filtered retrieval attempts; retry the query")
@@ -1547,6 +1549,7 @@ class RightMemoryRuntime:
             or (cli_agent_phase is None and state.model_history_json is None)
         )
         current_commit = current_memory_head(self.config.memory_root)
+        self._retrieved_head = current_commit
         base_commit = (
             snapshot.base_commit
             if new_conversation
@@ -1651,10 +1654,13 @@ class RightMemoryRuntime:
         if result is None:
             return
 
+        head, self._retrieved_head = self._retrieved_head, None
         try:
             from .curation_worker import CurationWorker, wake_configured_curation
             if result.status in {"synced", "ahead"}:
                 wake_configured_curation(self.config.memory_root)
+            elif head:
+                wake_configured_curation(self.config.memory_root, retrieved_head=head)
             else:
                 # A stopped worker can have local deadlines even when sync is
                 # disabled, offline, or the next remote check is not due.

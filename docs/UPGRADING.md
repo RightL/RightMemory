@@ -1,5 +1,8 @@
 # Updating an Existing RightMemory Root
 
+For routine updates, start with the [existing installation checklist](INSTALL.md#existing-installations).
+Use this page when a command, file format or ownership rule has changed.
+
 RightMemory develops against its current model. When an upgrade changes commands, ownership, or stored formats, ask an agent to inspect the actual root using this explanation and the current package references. The product does not carry historical readers, automatic conversion, or template cleanup for older installations. Ordinary installation preserves user data and validates the current format; cleanup is a separate requested task.
 
 ## Current Content Ownership
@@ -15,6 +18,20 @@ RightMemory develops against its current model. When an upgrade changes commands
 Pursuit remains the user's direction map. Root `corrections.md` remains feedback about RightMemory curation. Read current definitions with `rightmemory reference <name>`, using `schema`, `memory`, `guidance`, `work-skills`, or `agent-correction` as needed.
 
 ## What Changed
+
+[Install from a settings file](../README.md#install-from-a-settings-file)
+with `--config <settings.toml>` for a fresh store. Global Codex registration
+now requires explicit `--codex-mcp`. Reinstall with the same mode and paths
+and omit both flags. Existing stores keep their settings and registration.
+To change models, edit the local `rightmemory.toml`. Use `[agent_cli]` for
+general defaults and `[update.agent_cli]` for Update and Maintenance.
+Explicit role overrides, including `[curation-parent.agent_cli]`, take
+precedence. Configured parents now require configured domain workers.
+To enable activity-triggered
+maintenance, set [`curation.maintenance`](../README.md#curation-execution-and-recovery)
+in the local `rightmemory.toml`. Omitting the section leaves it off.
+External scheduled tasks are independent and remain unchanged. The local
+completion history shown by `rightmemory status` starts with new completions.
 
 There is one submission route: `rightmemory submit` or the MCP tool `rightmemory_submit`. A parent coordinates Memory, guidance, and skills against the same evidence, reviews their combined changes in one isolated worktree, and publishes once. `rightmemory curate begin` and `run` default to `--domain all`; Update requires that scope. Single-domain Maintain remains available with `--domain memory|guidance|skills --mode maintain --scope "..."`. The former `update submit/pull/undo`, `assistant submit/update`, `learning ...`, and `guidance submit` interfaces are removed. Update is still the internal Memory role and default writer configuration name; the new internal `curation-parent` role inherits that configuration unless overridden.
 

@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from rightmemory.config import load_curation_maintenance_config
+from rightmemory.curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE, maintenance_status
 from rightmemory.curation_worker import CurationWorker, default_executor, wake_configured_curation
 from rightmemory.sync import SyncManager, SyncResult
 
@@ -80,6 +82,116 @@ class CurationWorkerTests(unittest.TestCase):
         state = json.loads((self.worker.root / "state.json").read_text())
         self.assertEqual(state["failures"], {})
         self.assertNotIn("pid", state)
+
+    def _configure_maintenance(self, mode="automatic", *, weekly=False, words=6):
+        (self.root / "rightmemory.toml").write_text(
+            f'[curation.maintenance]\nmode = "{mode}"\nweekly = {str(weekly).lower()}\n'
+            '[curation.token_limits]\nguidance = 4\n', encoding="utf-8",
+        )
+        path = self.root / "learning/guidance/workshop.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(" word" * words, encoding="utf-8")
+        return path
+
+    def test_threshold_uses_each_individual_limit_and_includes_exactly_150_percent(self):
+        self.assertEqual(load_curation_maintenance_config(self.root).mode, "off")
+        path = self._configure_maintenance(words=5)
+        self.assertFalse(maintenance_status(self.root)["due"])
+        path.write_text(" word" * 6, encoding="utf-8")
+        status = maintenance_status(self.root)
+        self.assertTrue(status["due"])
+        self.assertIsNone(status["weekly_at"])
+        self.assertEqual(status["budgets"]["guidance"]["retained_text_tokens"], 6)
+        self._configure_maintenance("off")
+        self.assertFalse(maintenance_status(self.root)["due"])
+        for bad in ('mode = "always"', 'weekly = "false"', 'threshold = 2'):
+            (self.root / "rightmemory.toml").write_text("[curation.maintenance]\n" + bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                load_curation_maintenance_config(self.root)
+
+    def test_optional_weekly_check_uses_successful_all_domain_completion(self):
+        self._configure_maintenance(weekly=True, words=0)
+        start = datetime.fromtimestamp((self.root / "rightmemory.toml").stat().st_mtime, UTC)
+        with patch("rightmemory.learning_service.LearningService.latest_completions", return_value={}) as latest:
+            self.assertFalse(maintenance_status(self.root, now=start + timedelta(days=6))["due"])
+            self.assertTrue(maintenance_status(self.root, now=start + timedelta(days=7))["due"])
+            latest.return_value = {"maintain_all": {"completed_at": (start + timedelta(days=4)).isoformat()}}
+            self.assertFalse(maintenance_status(self.root, now=start + timedelta(days=7))["due"])
+            self.assertTrue(maintenance_status(self.root, now=start + timedelta(days=11))["due"])
+
+    def test_review_only_notifies_once_and_cached_retrieval_does_no_counting(self):
+        path = self._configure_maintenance("review")
+        service = Mock()
+        service.notices.return_value = []
+        with patch("rightmemory.retrieve_context.current_memory_head", return_value="first"):
+            self.assertEqual(self.worker.run(service), 0)
+            self.assertTrue(self.worker.take_review_notice())
+            self.assertEqual(self.worker.run(service), 0)
+            self.assertIsNone(self.worker.take_review_notice())
+        with patch.object(CurationWorker, "wake") as wake, \
+             patch("rightmemory.curation_worker.maintenance_status", side_effect=AssertionError):
+            wake_configured_curation(self.root, retrieved_head="first")
+            wake.assert_not_called()
+            wake_configured_curation(self.root, retrieved_head="second")
+            wake.assert_called_once_with()
+        path.write_text("", encoding="utf-8")
+        self.worker.run(service)
+        self.assertFalse(self.worker.status()["maintenance_review"])
+        service.run.assert_not_called()
+
+    def test_failed_automatic_maintenance_yields_to_update_before_retrying_all(self):
+        path = self._configure_maintenance()
+        service = Mock()
+        active = {"domain": "all", "mode": "maintain", "task_id": "interrupted",
+                  "ready": True, "scope": AUTOMATIC_MAINTENANCE_SCOPE, "status": "resume"}
+        waiting = {"domain": "all", "mode": "update", "ready": False}
+        service.notices.return_value = [waiting]
+        attempts = []
+
+        def release(task):
+            self.assertEqual(task, active["task_id"])
+            service.notices.return_value = [{**waiting, "ready": True, "batch_id": "incoming"}]
+            return True
+
+        def run(domain, *, mode, scope):
+            attempts.append((domain, mode, clock[0] - start))
+            if mode == "maintain" and len(attempts) < 4:
+                service.notices.return_value = [active]
+                if len(attempts) > 1:
+                    service.yield_failed_maintenance.side_effect = lambda task: True
+                    service.notices.return_value = [waiting]
+                raise RuntimeError("provider unavailable")
+            if mode == "maintain":
+                path.write_text("", encoding="utf-8")
+            service.notices.return_value = [waiting]
+            return {"status": "completed"}
+
+        service.run.side_effect = run
+        service.yield_failed_maintenance.side_effect = release
+        with self.retry_clock(stop_after=3) as clock:
+            start = clock[0]
+            self.assertEqual(self.worker.run(service), 0)
+        self.assertEqual(attempts, [
+            ("all", "maintain", timedelta()), ("all", "update", timedelta()),
+            ("all", "maintain", timedelta(hours=1)), ("all", "maintain", timedelta(hours=25)),
+        ])
+        self.assertIsNone(self.worker.status()["maintenance_failure"])
+
+    def test_counting_failure_does_not_lose_a_pending_update_deadline(self):
+        path = self._configure_maintenance()
+        path.write_bytes(b"\xff")
+        service = Mock()
+        with self.retry_clock(stop_after=2) as clock:
+            start = clock[0]
+            deadline = start + timedelta(minutes=10)
+            service.notices.side_effect = lambda: [] if service.run.called else [
+                {"domain": "all", "ready": clock[0] >= deadline, "next_ready_at": deadline.isoformat()}
+            ]
+            service.run.return_value = {"status": "completed"}
+            self.worker.run(service)
+            self.assertEqual(clock[0], deadline)
+        service.run.assert_called_once_with("all", mode="update", scope="")
+        self.assertTrue(self.worker.status()["error"])
 
     def test_confirmed_sync_releases_offline_delays_only(self):
         from rightmemory.learning_coordinator import LearningUnavailable

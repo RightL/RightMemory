@@ -26,11 +26,15 @@ class LearningSyncTests(SyncTestBase):
 
         submit_learning(self.device, "lab", "Record the tare weight.")
         config = SimpleNamespace(role="retrieve", memory_root=self.device)
-        for status in ("disabled", "fresh"):
-            runtime = SimpleNamespace(config=config, _retrieve_sync_result=SyncResult(status, ""))
-            with self.subTest(status=status), patch.object(CurationWorker, "_start") as start:
+        head = self._git(self.device, "rev-parse", "HEAD")
+        for status, retrieved_head in (("disabled", head), ("fresh", head), ("fresh", None)):
+            runtime = SimpleNamespace(
+                config=config, _retrieve_sync_result=SyncResult(status, ""), _retrieved_head=retrieved_head,
+            )
+            with self.subTest(status=status, head=retrieved_head), patch.object(CurationWorker, "_start") as start:
                 RightMemoryRuntime._finish_retrieve_sync(runtime)
                 start.assert_called_once()
+                self.assertIsNone(runtime._retrieved_head)
         with patch.object(CurationWorker, "_live", return_value=True), patch.object(CurationWorker, "wake") as wake:
             CurationWorker(self.device).recover()
             wake.assert_not_called()

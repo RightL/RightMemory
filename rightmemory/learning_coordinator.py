@@ -11,6 +11,7 @@ from pathlib import Path
 from .config import SyncConfig, load_curation_batch_config
 from .curation_batch import select_curation_batch
 from .curation_budget import require_domain_budget
+from .curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE, maintenance_status
 from .git_storage import git, git_result, require_repository_root
 from .isolated_write import IsolatedWriteSupervisor
 from .learning import (
@@ -146,6 +147,16 @@ class LearningCoordinator:
                             existing, tuple(pending[item] for item in existing.candidate_ids),
                             foreign=existing.holder != holder, reason="domain already has an active task",
                         )
+                    if mode == "maintain" and scope == AUTOMATIC_MAINTENANCE_SCOPE and existing is None:
+                        # Sync can bring a ready Update or a completed cleanup.
+                        if select_curation_batch(
+                            tuple(pending.values()), self.batch_config,
+                            admitted_candidate_ids=learning_batch_candidate_ids(worktree, domain),
+                        ).candidates:
+                            return ClaimResult(reason="ready Update takes priority over automatic maintenance")
+                        check = maintenance_status(self.memory_root, source=worktree)
+                        if check["mode"] != "automatic" or not check["due"]:
+                            return ClaimResult(reason="automatic maintenance is no longer due")
                     if replace_token is not None:
                         if existing is None or existing.token != replace_token:
                             raise LearningClaimLost("only the current domain claim can be replaced")
@@ -254,21 +265,24 @@ class LearningCoordinator:
         """Read terminal publication proof from local history; never fetch or write."""
         return self._find_finalized("HEAD", parse_learning_claim(vars(claim)))
 
-    def release(self, claim: LearningClaim) -> None:
+    def release(self, claim: LearningClaim) -> str | None:
+        """Release our exact claim and return the commit proving its removal."""
         claim = parse_learning_claim(vars(claim))
         with self._locked():
+            if claim.holder != self.holder_id:
+                raise LearningClaimLost("curator claim belongs to another device")
             self._synchronize()
             for _attempt in range(_PUSH_ATTEMPTS):
                 base, upstream = self._base()
                 with self._worktree(base) as worktree:
                     current = {item.domain: item for item in learning_claims(worktree)}.get(claim.domain)
                     if current is None:
-                        return
+                        return None
                     self._require_claim(worktree, claim)
                     path = remove_learning_claim(worktree, claim)
                     commit = self._commit(worktree, [path], f"learning: release {claim.domain}")
                 if self._publish(base, upstream, commit):
-                    return
+                    return commit
             raise LearningUnavailable("claim release lost repeated Git publication races")
 
     def withdraw(self, candidate_id: str) -> str:

@@ -2,9 +2,66 @@
 
 **Context, guidance, and reusable work that help agents need less repeated direction.**
 
-RightMemory helps agents carry useful understanding from one session to the next: context about the user and other people, guidance learned from collaboration, and experience that makes complex work easier to repeat. One daily entry gathers and retrieves evidence; a parent coordinates three domain curators and reviews their combined result before publication. The user also owns a separate Pursuit map of ongoing directions.
+RightMemory helps your coding agents remember decisions, learn from corrections
+and reuse successful ways of working across sessions. Your personal store
+keeps the files and their Git history on your machine. You can inspect them,
+sync them across devices and choose which services handle retrieval and updates.
 
-Memory and Pursuit remain Markdown document trees in one addressable graph. Guidance, bounded correction cases, work experiences, and skills remain inspectable files alongside that graph. Shared views and Git sync support continuity across sessions, devices, clients, and collaborating teams.
+## Quick Start
+
+### Install with an AI agent
+
+Give your coding agent the extracted package or repository and any settings file
+you want it to use. You can paste this request into a new chat.
+
+> Install RightMemory for me. Use the package I provided or get it from
+> https://github.com/RightL/RightMemory. Follow `docs/INSTALL.md` in that copy.
+> Check my existing setup first, use my settings if supplied, and ask only
+> about choices you cannot infer. Verify the installation and tell me what
+> still needs a restart or a live model check.
+
+**Agents installing RightMemory** can follow the [installation guide](docs/INSTALL.md),
+including [upgrades and repairs](docs/INSTALL.md#existing-installations)
+and [how to verify the result](docs/INSTALL.md#4-verify-and-report).
+
+### Install from a settings file
+
+For a **new store with Codex across all projects**, sign in to Codex and
+install [Git and uv](#prerequisites). Extract the package or clone
+[the repository](https://github.com/RightL/RightMemory). Open a terminal
+in the directory containing the install scripts.
+
+Use the actual path of your supplied TOML file in place of the example path
+below. If you have no file, save a [settings example](#settings-file-examples)
+as `rightmemory-install.toml` in your home directory first.
+
+**Windows PowerShell**
+
+```powershell
+.\install.ps1 --mode cli-agent --config "$HOME\rightmemory-install.toml" --codex-mcp
+```
+
+**macOS, Linux or WSL**
+
+```bash
+bash ./install.sh --mode cli-agent --config "$HOME/rightmemory-install.toml" --codex-mcp
+```
+
+Review the models, any service addresses and the proposed global Codex changes.
+The installer checks configured retrieval services with synthetic text.
+If prompted, answer **no** to get a reminder before maintenance or **yes** to
+allow automatic edits and deletions. Updates run when a batch is ready.
+Weekly maintenance defaults to off.
+
+Confirm the installation, run `rightmemory status` and check the reported
+memory directory. Restart Codex and check for `rightmemory_retrieve` and
+`rightmemory_submit` in a new session.
+The installer has already registered MCP and added the usage instruction.
+Skip manual registration and the daily CLI skill in this setup.
+
+For Claude Code, an API model, or the current assistant's own agents, see
+[install modes](#install-modes). To update an existing store, follow
+[the reinstall instructions](docs/INSTALL.md#existing-installations).
 
 ## Why RightMemory
 
@@ -38,11 +95,30 @@ Canonical sources: [Memory core](rightmemory/reference/MEMORY_RULES.md), [Guidan
 
 RightMemory is aimed at developers who spend serious time with coding agents and want durable context plus live continuity across new sessions, devices, and agent clients. It is especially useful when agents need to remember decisions and preferences, resume active commitments, or inspect the evidence behind past updates.
 
-## Quick Start
+## Demo Flow
 
-To use your current assistant's native agents without a RightMemory model backend, follow [Assistant execution](docs/ASSISTANT_EXECUTION.md). It uses `rightmemory assistant context` for retrieval, the shared submit/curate controls, a daily skill, and native file tools. Use the installer’s `--mode assistant` with explicit memory-root and skill-directory paths. The default installer paths below configure the existing internal runtime.
+A typical conversation asks a new agent to continue work or repeat a familiar task. The daily entry retrieves relevant Memory, guidance, experiences, skills, and raw evidence, then applies them to the current request.
 
-Install prerequisites:
+The daily entry submits useful evidence once. When a batch is ready, the
+configured worker or the current assistant starts a parent task to coordinate
+and review all three domains. Submission confirms local capture. The parent
+publishes the result later. Ordinary MCP keeps successful capture quiet.
+Use the CLI to inspect pending work or recover from a failure.
+
+The user can later request broader maintenance through `maintain-rightmemory-system`, or use a domain skill for a focused request. Both use the parent workflow. The Pursuit map remains under human control. See [docs/DEMO.md](docs/DEMO.md) for a recording script.
+
+## What It Gives You
+
+- One daily entry per executor mode, with separate Memory, guidance, and work-skills curation.
+- Useful user and people context, reusable correction cases, and work experience that can mature into skills.
+- Relevant raw evidence available before curation, with per-domain processing and explicit publication receipts.
+- Native assistant execution or the existing standalone and delegated CLI-agent executors.
+- A shared Memory/Pursuit graph with typed relationships and source-authored retrieval.
+- Multi-device continuity, controlled sharing, and Git history without silent migration of existing roots.
+
+## Install Options And Updates
+
+### Prerequisites
 
 ```bash
 # macOS
@@ -65,109 +141,156 @@ PowerShell 5.1 or newer. WSL can use the Linux commands above.
 More options: [uv install](https://docs.astral.sh/uv/getting-started/installation/),
 [git install](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
 
+If you have neither a package nor a checkout, get the source first.
+
 ```bash
 git clone https://github.com/RightL/RightMemory.git
 cd RightMemory
-./install.sh
 ```
+
+### Install Modes
+
+Choose the mode by how the user wants RightMemory to run its roles.
+
+| Mode | When to use it | Daily entry |
+| --- | --- | --- |
+| `cli-agent` | Use an existing Codex or Claude Code account. | `rightmemory-auto-orchestrator` or [Codex MCP](docs/MCP.md). |
+| `standalone` | Use [API models](#standalone-config) through the local Pydantic AI runtime. This is the installer default. | The same CLI skill or MCP. |
+| `assistant` | Use the current [assistant's agents and file tools](docs/ASSISTANT_EXECUTION.md). | `rightmemory-assistant`, also used with native assistant MCP. |
+
+The Bash and PowerShell installers accept the same options. Run
+`bash ./install.sh --help` or `.\install.ps1 --help` to see the syntax.
+
+| Argument | Behavior |
+| --- | --- |
+| `--mode cli-agent`, `--mode standalone` or `--mode assistant` | Select who runs the roles. |
+| `<memory-root> <skills-target>` | Supply both directories or neither. Assistant mode requires both. |
+| `--config <file>` | Initialize a fresh store with the supplied settings in `cli-agent` or `standalone` mode. The following four flags require `--config`. |
+| `--codex-mcp` | Register one store across all Codex projects, add the global usage instruction and skip installing the daily CLI skill. |
+| `--maintenance review` or `--maintenance automatic` | Ask before maintenance or allow automatic cleanup. See [maintenance settings](#curation-execution-and-recovery). |
+| `--yes` | Accept the selected installation changes without interactive prompts. |
+| `--check-writes` | Spend model allowance on a real Update and Maintenance in a temporary store. Requires CLI agents for all writing roles. |
+
+With no paths, the default store is `~/.rightmemory`. A regular installation
+targets both `~/.codex/skills` and `~/.claude/skills`. The global Codex MCP
+setup targets the active Codex home (`CODEX_HOME` or `~/.codex`) by default.
+All modes install `maintain-rightmemory-system` and the three domain
+maintenance skills. CLI-agent and standalone also install `maintain-pursuit-map`
+and `rightmemory-manager`.
+
+### Standard installation
+
+To install the daily skill for Claude Code only, run the command for your
+system from the package directory with the [prerequisites](#prerequisites) available.
+
+**Windows PowerShell**
 
 ```powershell
-git clone https://github.com/RightL/RightMemory.git
-cd RightMemory
-.\install.ps1
+.\install.ps1 --mode cli-agent "$HOME\.rightmemory" "$HOME\.claude\skills"
 ```
 
-The default install uses standalone mode, creates `~/.rightmemory`, installs the `rightmemory` CLI, and installs seven skills into both `~/.codex/skills` and `~/.claude/skills`: `rightmemory-auto-orchestrator`, `maintain-pursuit-map`, `maintain-rightmemory-system`, `maintain-rightmemory`, `maintain-agent-guidance`, `maintain-work-skills`, and `rightmemory-manager`. The maintenance skills and Manager handle explicit user requests; Manager acts as a long-lived coordination conversation for a Pursuit direction in Codex App. On Windows, `~` means your PowerShell home directory. Any agent that can run shell commands, including Gemini CLI-style workflows, can call the CLI directly; the packaged skill install currently targets Codex and Claude Code.
-
-If you want RightMemory roles to run through the Codex SDK or Claude Code CLI:
+**macOS, Linux or WSL**
 
 ```bash
-./install.sh --mode cli-agent ~/.rightmemory ~/.codex/skills
-rightmemory doctor agent-cli
+bash ./install.sh --mode cli-agent "$HOME/.rightmemory" "$HOME/.claude/skills"
 ```
 
-```powershell
-.\install.ps1 --mode cli-agent ~\.rightmemory ~\.codex\skills
-rightmemory doctor agent-cli
+Without `--config`, set up the role backend in `<memory-root>/rightmemory.toml`
+before using a fresh CLI-agent or standalone install. For Claude Code, the
+minimal file uses the account's default model.
+
+```toml
+[agent_cli]
+provider = "claude"
 ```
 
-Before using the internal runtime, configure its role backend in `<memory-root>/rightmemory.toml` (by default `~/.rightmemory/rightmemory.toml`). See [Standalone Config](#standalone-config) for model endpoints and credentials, or [CLI-Agent Config](#cli-agent-config) for Codex SDK / Claude Code CLI execution. The `rightmemory mcp` transport connects your host agent to this runtime; it does not replace the configured backend or use the host's model automatically. Native assistant execution instead uses `rightmemory assistant`, including its optional `assistant mcp` transport.
+See [CLI-agent settings](#cli-agent-config) or [standalone settings](#standalone-config)
+for model overrides. For a fresh store you can also supply this file with
+`--config`. Choose [manual MCP registration](docs/MCP.md#manual-registration)
+only if you intend to use MCP in place of the daily CLI skill.
 
-For the internal runtime's MCP transport, follow [MCP setup](docs/MCP.md) to register `rightmemory mcp` as a local stdio server. It exposes two tools: `rightmemory_retrieve` and the unified `rightmemory_submit`. Successful submission returns empty success; retrieval returns context and actionable warnings without routine curation notices. Use the CLI for curation inspection, maintenance, recovery, and withdrawal. Tool discovery does not verify backend execution or a completed update. Do not also load a RightMemory orchestrator skill in that MCP conversation; command-only clients use the CLI skills instead.
+### Runtime and command paths
 
-After connecting MCP, add a short instruction to your agent guidance file, such as
-`AGENTS.md` for Codex or `CLAUDE.md` for Claude Code:
+All modes require `git` and `uv`. On macOS, Linux, and WSL, the runtime is
+installed under `${XDG_DATA_HOME:-$HOME/.local/share}/rightmemory/venv`, and the
+`rightmemory` command is written to `~/.local/bin/rightmemory`. On native
+Windows, the runtime is installed under `$env:LOCALAPPDATA\RightMemory\venv`,
+and the command shim is written to
+`$env:LOCALAPPDATA\RightMemory\bin\rightmemory.cmd`. If the command directory is
+not on `PATH`, the installer prints shell or PowerShell guidance after install.
+The PowerShell installer adds the command directory to the current session.
+Persisting the user `PATH` remains an explicit user choice.
 
-```markdown
-Read the RightMemory MCP tool instructions, then automatically use the RightMemory MCP tools according to those instructions.
+Both installers use the same Python implementation for state preservation,
+Git setup, the runtime and skills. On supported platforms the Codex SDK supplies
+its matching Codex runtime. Claude CLI discovery supports native executables
+and, on Windows, standard npm `.cmd` wrappers with matching `.ps1` files.
+
+### Updating an existing store
+
+Use the [existing installation checklist](docs/INSTALL.md#existing-installations).
+Reuse the original mode and paths. Omit `--config` and all flags that depend on
+it. If an upgrade reveals incompatible state, see [Upgrading](docs/UPGRADING.md).
+
+A fresh root receives `MEMORY.md`, `PURSUITS.md` and the tracked `.gitignore`
+allowlist, then Git records the initial state. The root needs its own non-bare
+Git working tree outside other repositories. A valid existing Markdown store
+without Git history gets an initial commit of the files as found. Reinstall
+preserves valid memory files and local settings. It leaves starter examples,
+schema upgrades and historical cleanup to the user and their agent.
+
+The installer validates existing state before replacing the runtime. It asks
+a live configured worker to stop at a task boundary and refuses replacement
+if work is unfinished. A successful reinstall can resume the worker with the
+new Python environment. It refreshes installed skills. When switching modes,
+it removes an obsolete daily entry only if it matches the installer-managed
+copy exactly.
+
+### Settings file examples
+
+For Codex with agent retrieval, use the following settings if these models
+are available to your account. The first model covers general work and
+retrieval. The second covers both Update and Maintenance, including the
+parent and all three domains. For the provider's defaults, keep just
+`[agent_cli]` and `provider = "codex"`.
+
+```toml
+[agent_cli]
+provider = "codex"
+model = "gpt-6-luna"
+reasoning_effort = "medium"
+
+[update.agent_cli]
+model = "gpt-6.3-astra"
+reasoning_effort = "medium"
 ```
 
-Read-only retrieval and approval-gated orchestration remain optional source skills. Choose one ordinary orchestration variant for a conversation; the independent maintenance skills and Manager are available alongside that choice. The shared schema and focused rule documents define valid state, while client skills define access and maintenance workflows.
+For optional retrieval services, add the tables below using your own
+addresses. Embedding and reranking can send queries and source text from
+the entire store. Decision is optional and receives queries and complete
+candidate entries. The agent above handles fallback when a retrieval service
+fails. Omit these tables for agent-only retrieval.
 
-Open the visual map with `rightmemory pursuit`. It starts or reuses the existing Web Studio and opens an automatic local browser session; check the intended root before editing. See [Pursuit Map](docs/PURSUIT_MAP.md) for the editor and its safety boundaries.
+```toml
+[retrieve]
+backend = "embedding"
 
-Web Studio starts on demand and keeps running after its launching command or browser closes. Use `rightmemory web stop` to stop it; starting it does not register Windows sign-in or boot tasks. On Windows, background processes use explicit or automatic job breakaway when permitted, and may inherit jobs that do not kill processes on close. Startup is refused when the immediate job forbids breakaway and kills processes on close; enclosing host jobs can still impose lifetime limits.
+[retrieve.embedding]
+url = "http://127.0.0.1:8766"
 
-To work from a direction, right-click its node or open **More**, choose **Copy context**, and paste the Markdown into an ordinary Codex App task or conversation alongside your request. The copied background comes from the current canonical graph: the selected direction, its direct incoming and outgoing neighbors, their logical heading ancestors, and direct connections. Readable titles and relationships carry the context without internal identifiers or runtime metadata. Copying leaves the map and Git history unchanged.
-
-Use **Manager**, the `rightmemory-manager` skill in Codex App, to make a conversation the long-lived coordination point for a Pursuit direction. Manager coordinates separate temporary worker tasks, helps decide next steps, and synthesizes results without performing substantive project work. You can pin the conversation manually in Codex App; RightMemory stores no conversation association or task status. Worker task activity does not automatically change Pursuit or Memory, and Manager invokes maintenance workflows only when you explicitly ask to change RightMemory.
-
-Codex App owns projects, tasks, conversations, and execution. RightMemory keeps the user's directions and context in the map, with no persistent task links or status synchronization. A task's progress, failure, or completion does not change Pursuit. Web Studio accepts loopback hosts only because its automatic browser sessions are not a remote-access security boundary.
-
-For background pruning, Insight reflections, and optional sync, start the background manager:
-
-```bash
-rightmemory watch start
+[retrieve.decision]
+url = "http://127.0.0.1:8788"
 ```
 
-## Demo Flow
+The installer copies the settings into the new store's `rightmemory.toml`.
+Later edits to the template leave that copy unchanged. Keep credentials and
+personal paths out of shared files. Enable Git sync only after setting up a
+private upstream.
 
-A typical conversation asks a new agent to continue work or repeat a familiar task. The daily entry retrieves relevant Memory, guidance, experiences, skills, and raw evidence, then applies them to the current request.
-
-At a natural boundary, the daily entry submits useful evidence once. A configured worker runs a parent when evidence is ready; native execution delegates that parent through the current assistant. The parent coordinates domain contributions and reviews their combined value. An accepted submission confirms capture; parent completion confirms publication. Ordinary MCP keeps successful capture quiet, while the CLI provides inspection and recovery. Fully processed raw candidates leave current retrieval, while useful retained material remains.
-
-The user can later request broader maintenance through `maintain-rightmemory-system`, or use a domain skill for a focused request. Both use the parent workflow. The Pursuit map remains under human control. See [docs/DEMO.md](docs/DEMO.md) for a recording script.
-
-## What It Gives You
-
-- One daily entry per executor mode, with separate Memory, guidance, and work-skills curation.
-- Useful user and people context, reusable correction cases, and work experience that can mature into skills.
-- Relevant raw evidence available before curation, with per-domain processing and explicit publication receipts.
-- Native assistant execution or the existing standalone and delegated CLI-agent executors.
-- A shared Memory/Pursuit graph with typed relationships and source-authored retrieval.
-- Multi-device continuity, controlled sharing, and Git history without silent migration of existing roots.
-
-## Install Options And Updates
-
-For a custom memory root or skill target:
-
-```bash
-./install.sh ~/.rightmemory ~/.codex/skills
-```
-
-```powershell
-.\install.ps1 ~\.rightmemory ~\.codex\skills
-```
-
-CLI-agent mode delegates role execution to the Codex Python SDK or Claude Code CLI while preserving the same `rightmemory` command surface. The Codex SDK includes a pinned local Codex runtime and talks to it through App Server:
-
-```bash
-./install.sh --mode cli-agent ~/.rightmemory ~/.codex/skills
-```
-
-```powershell
-.\install.ps1 --mode cli-agent ~\.rightmemory ~\.codex\skills
-```
-
-Install creates semantic state only when bootstrapping a new root. A fresh root receives `MEMORY.md`, `PURSUITS.md`, and the tracked root `.gitignore` control-plane allowlist, then Git baselines the complete synchronized state. The schema and semantic rules live with the installed RightMemory package rather than in each Memory or skills root. A valid, complete pre-existing root is preserved byte-for-byte; reinstall may refresh package-owned runtime files and installed skills, but it does not refresh the allowlist or examples, synthesize missing semantic files, or migrate user state. A valid, complete pre-existing Markdown root without Git history is committed exactly as found.
-
-RightMemory targets the current model rather than maintaining compatibility with every historical format. When an upgrade exposes old state that needs cleanup, use [Updating an Existing RightMemory Root](docs/UPGRADING.md) to give an agent the current destinations and meaningful changes. The agent can inspect the user's actual root and make the requested transition; the product does not need a data-conversion pipeline for each older version.
-
-Reinstall validates current state and protects unfinished curation before replacing the runtime. It refuses incomplete or invalid roots before installation writes. A live configured worker may finish its current task at a safe boundary; any remaining native, resumable, or unfinished-publication task blocks runtime replacement. Resolve that task through its current controls before trying again. Existing memory files remain protected even when they are not currently reachable from `MEMORY.md`; installation does not treat them as disposable examples.
-
-The memory root must be a standalone, non-bare Git working tree. An existing target nested inside another working tree, a bare repository, or an unusable `.git` entry is refused before installation writes anything.
-
-Reinstall refreshes the selected daily entry and the three domain maintenance skills. Internal modes also install map maintenance and Manager. Switching modes removes an exact current installer-managed copy of the other daily entry; customized skill directories remain untouched. Historical templates, data, and reference copies are not scanned or cleaned by the installer. Use the upgrade explanation for agent-assisted cleanup when needed.
+Omit `[curation.maintenance]` to let each user choose during setup.
+In that case `--yes` defaults to `review`. To authorize unattended automatic
+cleanup, pass `--maintenance automatic` with `--yes`, even if the template
+already sets `automatic`. Keep the flag and any supplied mode consistent.
 
 ### Profiles
 
@@ -437,59 +560,6 @@ task's instructions; ordinary updates do not receive it.
 
 Package-owned references complement the prompts: the schema defines representation; Memory, Agent Guidance, Work Skills, Pursuit, Agent Corrections, RightMemory Edit Feedback, and Shared View rules define focused semantics; and the [Retrieve runtime contract](rightmemory/reference/RETRIEVE_CONTRACT.md) owns Retrieve's input snapshot and terminal-selection mechanics. Each requested domain maintenance skill uses its corresponding package-owned core.
 
-## Install Modes
-
-RightMemory has three install modes. The default is `standalone`.
-
-| Mode | Use When | What Gets Installed |
-| --- | --- | --- |
-| `standalone` | You want RightMemory to run its own local Pydantic AI role agents and tools. | The CLI, automatic daily entry, system and three domain maintenance skills, map maintenance, and Manager. |
-| `cli-agent` | You want RightMemory to delegate each runtime role turn to the Codex SDK or Claude Code CLI. | The same CLI and skills, with delegated role execution. |
-| `assistant` | You want the current assistant to supply native agents and file tools. | The CLI, native daily entry, system and three domain maintenance skills, map maintenance, and Manager. Explicit root and skill paths are required. |
-
-The installer arguments are:
-
-```bash
-./install.sh [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]
-```
-
-```powershell
-.\install.ps1 [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]
-```
-
-- `<memory-root>` is where Memory, Pursuit, optional Agent Correction collections, optional RightMemory Edit Feedback, learning sources, sharing state, and `insight_logs/` live.
-- `<skills-target>` is where your agent loads skills from, such as `~/.claude/skills` or `~/.codex/skills`.
-- With no path arguments, the installer uses `~/.rightmemory` and installs `rightmemory-auto-orchestrator`, `maintain-rightmemory-system`, `maintain-rightmemory`, `maintain-agent-guidance`, `maintain-work-skills`, `maintain-pursuit-map`, and `rightmemory-manager` into `~/.codex/skills` and `~/.claude/skills`.
-
-All modes require `git` and `uv`. On macOS, Linux, and WSL, the runtime is
-installed under `${XDG_DATA_HOME:-$HOME/.local/share}/rightmemory/venv`, and the
-`rightmemory` command is written to `~/.local/bin/rightmemory`. On native
-Windows, the runtime is installed under `$env:LOCALAPPDATA\RightMemory\venv`,
-and the command shim is written to
-`$env:LOCALAPPDATA\RightMemory\bin\rightmemory.cmd`. If the command directory is
-not on `PATH`, the installer prints shell or PowerShell guidance after install.
-The PowerShell installer also prepends that directory for the current session,
-so the next `rightmemory` command works immediately; persisting the user `PATH`
-remains an explicit user choice.
-The Bash and PowerShell entrypoints are small platform bootstraps; both delegate
-the install transaction to the same stdlib-only Python core, so state
-preservation, Git setup, runtime installation, and skills have
-one implementation. On its supported platforms, the Codex SDK supplies its
-matching native Codex runtime. Claude CLI discovery continues to support native executables and,
-on Windows, standard npm `.cmd` shims with matching `.ps1` shims.
-
-On reinstall, the shared installer asks a live configured curation worker to stop
-at a task boundary before replacing runtime files. If the worker cannot stop
-safely, or a task remains unfinished, installation refuses runtime replacement.
-After a successful internal-mode install, pending work is resumed with the newly
-installed Python. Assistant mode leaves execution to native agents.
-
-RightMemory can keep the same memory root available across laptops, desktops,
-and agent clients. The current managed sync implementation uses a private Git
-remote underneath; the user-facing feature is multi-device memory continuity.
-Enable the sync loop when you want the runtime to pull before automatic
-semantic work and push successful memory changes after they land.
-
 ## Everyday Use
 
 1. Let the installed daily entry retrieve context and submit useful evidence according to its instructions. Use an optional ordinary orchestration variant when you want read-only or approval-gated access.
@@ -498,6 +568,27 @@ semantic work and push successful memory changes after they land.
 4. Use `rightmemory status` for watcher, curation, and sync state, or `rightmemory curate status` for curation tasks and pending evidence.
 
 The system and domain maintenance skills let your host agent coordinate the requested cleanup using the shared parent core and each domain's learning core. Insight commits timestamped reflections under `insight_logs/` when broader patterns, risks, or next-step ideas are worth preserving.
+
+### Pursuit map and Manager
+
+Run `rightmemory pursuit` to open [Web Studio](docs/PURSUIT_MAP.md) in a
+local browser session. Check the memory root before editing. Right-click
+a direction or open **More**, choose **Copy context**, and paste the Markdown
+into a Codex App conversation with your request. This copies the direction,
+its direct neighbors, their heading ancestors and connections. Copying leaves
+the map and Git history unchanged.
+
+The `rightmemory-manager` skill lets you keep a Codex App conversation for
+a direction, coordinate temporary workers and review their results. Pin the
+conversation in Codex App if useful. Codex App owns tasks, chats and execution.
+RightMemory stores no task status or chat links. Worker progress leaves the
+map and memory unchanged. Manager starts maintenance only on request.
+
+Web Studio runs on demand and stays open after the browser or terminal closes.
+Run `rightmemory web stop` to stop it. It accepts loopback hosts only and
+registers no Windows sign-in or boot tasks. On Windows, startup can fail if
+the launching process prevents the server from detaching and would kill it
+on exit. Enclosing jobs may also limit its lifetime.
 
 ## Command Runtime
 
@@ -584,6 +675,38 @@ The runtime is intentionally small:
 - The local [MCP stdio adapter](docs/MCP.md) exposes retrieval and submission through the same runtime and shared candidate store as the CLI. Native assistant MCP also exposes model-free curation controls for worker coordination; manual configured execution uses `rightmemory curate run`.
 
 ### Curation Execution and Recovery
+
+For a configured worker, edit this section in your own `rightmemory.toml` to
+change when maintenance runs. Installations without this section default to
+`off`. Manual maintenance remains available in every mode.
+
+```toml
+[curation.maintenance]
+mode = "review"  # off, review, automatic
+weekly = false
+```
+
+When **any one** domain reaches $150\%$ of its own limit, maintenance covers
+Memory, Agent Guidance and Work Skills together. For example, the default
+guidance limit of 4,000 tokens triggers a review at 6,000 tokens. The parent
+reviews all three contributions and publishes one consistent result. The
+normal limits still apply to the result.
+
+Retrieval and submission can wake the worker. It checks sizes in the background
+and rechecks after updates. In `review` mode, the next CLI or MCP retrieval
+offers one reminder while the same reason persists. No edits or draft are
+created. After approval, run `rightmemory curate --root <memory-root> run
+--mode maintain --domain all` to use the configured models. In `automatic`
+mode the worker runs the same maintenance without asking.
+Set `weekly = true` for an additional check seven days after the last successful
+local all-domain maintenance, initially measured from the settings file's
+modification time. Missed weeks produce a single review on the next activity.
+
+Ready Updates take priority. Failed automatic maintenance has its own retry
+deadline. When safe, the worker releases its claim so Update can continue and
+keeps unpublished edits for inspection. It preserves active workers and prepared
+results for recovery. Run `rightmemory status` to see the last locally recorded
+Update and Maintenance, including successful runs with no changes.
 
 Maintenance brings each domain within an independent retained-text ceiling.
 Updates have no token cap and receive no budget instructions or counting task;
@@ -740,24 +863,21 @@ Git history is not rewritten by that removal.
 
 ### CLI-Agent Config
 
-CLI-agent mode uses a global provider plus role model settings. Most installs need a retrieve model and a default writer model; curation-parent, guidance-curator, skills-curator, insight, pruner, historian, and sync repair reuse the writer config unless you override them.
+`[agent_cli]` sets the provider and optional default model and reasoning
+effort. See the [two-model example](#settings-file-examples). A specific role
+can override the defaults. Switching providers drops the other provider's
+model and effort. Without a global model, missing non-retrieval roles look
+for a configured writer, starting with `update`.
 
-A minimal Codex setup:
+Update and Maintenance use `[update.agent_cli]` for Memory. The parent,
+guidance and skills inherit it unless their own role settings override it.
+Configured parents dispatch these roles through RightMemory's configured
+workers. A native parent started with `curate begin` can still delegate to
+host agents.
 
-```toml
-[agent_cli]
-provider = "codex"
-
-[retrieve.agent_cli]
-model = "gpt-5.6-luna"
-reasoning_effort = "high"
-
-[update.agent_cli]
-model = "gpt-5.6-sol"
-reasoning_effort = "xhigh"
-```
-
-`reasoning_effort` is an optional Codex-only role setting. RightMemory passes it on each SDK turn, so roles can use different effort levels without changing the user's global Codex config. Accepted values are `minimal`, `low`, `medium`, `high`, and `xhigh`.
+`reasoning_effort` is optional and applies only to Codex. RightMemory passes
+it on each SDK turn without changing the user's global Codex configuration.
+Accepted values are `minimal`, `low`, `medium`, `high` and `xhigh`.
 
 Add a role-specific table only when a role should use a different model or provider:
 
@@ -773,7 +893,13 @@ provider = "claude"
 model = "sonnet"
 ```
 
-Use `rightmemory doctor agent-cli` after configuring CLI-agent mode. It checks that role config resolves to CLI-agent execution, the Codex SDK runtime or configured Claude command is available, and read/write role probes can complete. Codex write roles use full filesystem access; the doctor reports that policy rather than expecting an outside-root write to be blocked. Conversation cleanup uses each confirmed App Server result even if the owned server later needs to be stopped.
+Start with [local verification](docs/INSTALL.md#4-verify-and-report).
+For an optional live diagnostic after configuration, `rightmemory doctor agent-cli`
+calls the configured providers for multiple roles and exercises reads and writes
+in a disposable store. It spends model allowance. For embedding retrieval it
+tests the configured CLI fallback and skips the retrieval services themselves.
+Codex write roles use full filesystem access. The doctor reports that policy
+and checks conversation cleanup.
 
 CLI-agent Retrieve keeps one reusable internal prefix-base provider conversation for each exact combination of canonical role instructions, stable Memory/Pursuit/Agent Correction snapshot, and effective provider configuration. RightMemory initializes the base once with an empty-selection turn, then Codex or Claude forks it for each new `rightmemory retrieve --session <id>` session. The bootstrap result is internal and does not enter that session's delivery coverage.
 
@@ -864,10 +990,10 @@ The optional `[retrieve.filter]` table (omitted by default) enables natural-lang
 ```toml
 [retrieve.filter]
 model = "gpt-6-luna"
-reasoning_effort = "low"
+reasoning_effort = "medium"
 ```
 
-Its defaults are `gpt-6-luna` and `low`; omit the table to return original entries directly without an extra LLM turn. Each filter call receives the complete query and kept source material, combines relevant information, and preserves conditions and uncertainty. Its final reply is ordinary language, without a selection-ID or JSON contract. The filter adds one model call; debug traces separate retrieval, decision, and filtering time and record candidate and output sizes. An empty corpus or zero-match decision result skips the filter. Filter errors and oversized replies are reported rather than silently returning unfiltered material.
+Its defaults are `gpt-6-luna` and `medium`. Omit the table to return original entries directly without an extra LLM turn. Each filter call receives the complete query and kept source material, combines relevant information, and preserves conditions and uncertainty. Its final reply is ordinary language, without a selection-ID or JSON contract. The filter adds one model call; debug traces separate retrieval, decision, and filtering time and record candidate and output sizes. An empty corpus or zero-match decision result skips the filter. Filter errors and oversized replies are reported rather than silently returning unfiltered material.
 
 Filter conversations are fresh, ephemeral Codex threads: they stay in memory and are not persisted as chats. Each call uses a temporary empty working directory, omits project documents and the automatic skills catalog, and explicitly disables every configured MCP server. Per-thread settings also disable delegation, optional environment and permission instructions, and optional tools. The filter inherits other Codex feature settings, including `features.respect_system_proxy`. Codex can still supply global user instructions and host tool definitions, so this is not a guaranteed context-free or tool-free model call. These settings apply to the filter without changing the user's global Codex configuration.
 
@@ -1066,6 +1192,9 @@ RightMemory/
 ├── README.md
 ├── DESIGN_NOTES.md
 ├── docs/
+│   ├── INSTALL.md
+│   ├── MCP.md
+│   ├── UPGRADING.md
 │   ├── DEMO.md
 │   ├── PURSUIT_MAP.md
 │   └── assets/
@@ -1093,16 +1222,19 @@ RightMemory/
     ├── memory-retriever-cli/SKILL.md
     ├── rightmemory-orchestrator-cli/SKILL.md
     ├── rightmemory-auto-orchestrator-cli/SKILL.md
+    ├── rightmemory-assistant/SKILL.md
     ├── rightmemory-manager/SKILL.md
     ├── maintain-agent-guidance/SKILL.md
     └── maintain-work-skills/SKILL.md
 ```
 
-After install:
+Example layout for a configured store using the daily CLI skill. A Codex MCP
+installation skips that skill. See [install modes](#install-modes) for other clients.
 
 ```text
 ~/.rightmemory/
 ├── .git/
+├── rightmemory.toml
 ├── MEMORY.md
 ├── MEMORY_<slug>.md
 ├── MEMORY_agent-corrections-writing.md   # present after Expression cases are admitted

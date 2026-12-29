@@ -4,7 +4,27 @@ For native assistant execution, use `rightmemory assistant --root /absolute/memo
 
 The `rightmemory mcp` server described below keeps the existing internal role backend and its ordinary-agent contract.
 
-RightMemory exposes a local MCP stdio server for ordinary agent work using the official MCP Python SDK v2:
+When you [install with `--codex-mcp`](../README.md#install-from-a-settings-file),
+the installer previews and registers `mcp_servers.rightmemory` in the active
+Codex home. It uses the installed Python by absolute path, sets the working
+directory and `RIGHTMEMORY_ROOT` to the personal store, and appends the usage
+instruction to the active global guidance file. A conflicting registration
+stops setup. Restart Codex after confirming these changes. Skip manual
+registration and the daily CLI skill in that setup.
+
+Internal Codex role threads disable the named `rightmemory` server on start,
+fork and resume so they cannot call back into the same memory workflow.
+The optional text filter disables all MCP servers for its own thread.
+
+## Manual registration
+
+Use this path for a client you want to connect to an existing configured
+store, or a fresh install where you omitted `--codex-mcp`. Check for an
+existing registration first. The client needs the installed command and
+the intended root. RightMemory uses the models in that root's
+`rightmemory.toml` even when the host runs a different model.
+
+The local MCP stdio server uses the official MCP Python SDK v2.
 
 ```bash
 rightmemory mcp
@@ -23,7 +43,7 @@ Use an explicit profile when the MCP host does not launch the server from the pr
 rightmemory --profile my-project mcp
 ```
 
-A typical MCP host entry is:
+For clients that accept JSON, a typical entry looks like this.
 
 ```json
 {
@@ -37,6 +57,39 @@ A typical MCP host entry is:
 ```
 
 For a named profile, use `"args": ["--profile", "my-project", "mcp"]`.
+
+Use the absolute installed command if the client cannot find `rightmemory`
+on its path.
+
+For **Codex across all projects**, the [installer](../rightmemory/codex_setup.py)
+uses the following layout in the active Codex home's `config.toml`.
+Replace both placeholders with absolute paths. Use the Python executable
+inside the [installed virtual environment](../README.md#runtime-and-command-paths)
+(`Scripts\python.exe` on Windows or `bin/python` on Unix). Keep the virtual
+environment path even if the executable is a symlink.
+
+```toml
+[mcp_servers.rightmemory]
+command = '<runtime-python>'
+cwd = '<memory-root>'
+args = ["-I", "-X", "utf8", "-m", "rightmemory.entrypoint", "mcp"]
+
+[mcp_servers.rightmemory.env]
+RIGHTMEMORY_ROOT = '<memory-root>'
+```
+
+When automatic use is requested, add the following instruction once to the
+active guidance file, such as `AGENTS.md` or `CLAUDE.md`. For global Codex
+setup the installer uses a nonempty `AGENTS.override.md` when present,
+otherwise `AGENTS.md`.
+
+```markdown
+Read the RightMemory MCP tool instructions, then automatically use the RightMemory MCP tools according to those instructions.
+```
+
+Reload the client and follow the [verification steps](INSTALL.md#4-verify-and-report).
+Use one daily entry in each conversation. Skip the CLI orchestration skill
+when using ordinary MCP.
 
 ## Ordinary-agent tools
 
@@ -53,6 +106,13 @@ Ordinary `rightmemory_submit` returns empty success once the evidence is committ
 If the reply is lost, retry with the same session, request ID and exact evidence. A warning that the worker could not start means the evidence is already saved. Submitting or retrieving can wake a stopped worker with unfinished work. Opening the MCP connection alone leaves it idle.
 
 If a push fails, the next worker wake or regular sync can deliver the commit. A blocked push or repeated failure prompts a warning on a later submission or retrieval. The server suppresses unchanged background warnings. Use `rightmemory status` to inspect failures and curation retry times.
+
+Retrieval can also wake the worker after a restart or when configured
+maintenance needs a fresh check. In `review` mode, a later retrieval asks
+once per outstanding condition for permission to run maintenance. The worker
+checks sizes in the background. The reminder carries the command for this
+store and generates no proposed edits. See
+[maintenance settings](../README.md#curation-execution-and-recovery).
 
 Native assistant MCP also exposes `rightmemory_begin_curation` and `rightmemory_complete_curation` for the parent task. Update selects all three domains. Maintain can select all three or a single domain. Use `rightmemory_begin_curation_worker` to prepare each selected domain in the shared worktree. Record its result with `rightmemory_complete_curation_worker`, using the task ID, domain, and attempt returned by preparation. The parent reviews the combined result, commits any changes, and calls `rightmemory_complete_curation` to publish it.
 

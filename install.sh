@@ -6,6 +6,8 @@ set -u
 for argument in "$@"; do
   if [ "$argument" = "-h" ] || [ "$argument" = "--help" ]; then
     echo "Usage: ./install.sh [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]"
+    echo "Setup: ./install.sh --mode cli-agent|standalone --config <settings.toml> [--codex-mcp] [--maintenance review|automatic] [--yes] [--check-writes] [<memory-root> <skills-target>]"
+    echo "--yes accepts the selected settings. --check-writes tests CLI agents on a disposable store."
     exit 0
   fi
 done
@@ -94,5 +96,5 @@ echo "  [ok]      Python >=3.11 via uv"
 echo
 
 repo_root="$(cd "$(dirname "$0")" && pwd)"
-cd "$repo_root"
-PYTHONUTF8=1 exec "$bootstrap_python" -m rightmemory.install_core "$@"
+# Import this checkout without changing the base for relative input paths.
+exec "$bootstrap_python" -I -X utf8 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from rightmemory.install_core import main; sys.exit(main())' "$repo_root" "$@"

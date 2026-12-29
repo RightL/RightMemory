@@ -242,6 +242,20 @@ class DefaultMcpBackendTests(unittest.TestCase):
                 self.assertEqual(len(result.content), 1)
                 self.assertIsNone(result.structured_content)
 
+    def test_submit_does_not_consume_the_next_retrievals_maintenance_reminder(self):
+        backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
+        server = create_mcp_server(backend.memory_root, backend=backend)
+        with (
+            patch.object(backend, "submit", return_value=None),
+            patch.object(backend, "_retrieve", return_value="context"),
+            patch("rightmemory.curation_worker.CurationWorker.status", return_value={"maintenance_review": "due"}),
+            patch("rightmemory.curation_worker.CurationWorker.take_review_notice", return_value="due") as take,
+        ):
+            call_tool(server, "rightmemory_submit", {"session_id": "s", "evidence": "observation"})
+            take.assert_not_called()
+            call_tool(server, "rightmemory_retrieve", {"session_id": "s", "need": "context"})
+            take.assert_called_once()
+
     def test_repeated_or_blocked_sync_warns_once_until_recovery(self):
         backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
         for status in ("offline", "conflict"):

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import errno
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import IO, Any
@@ -55,6 +57,16 @@ def unlock_file(handle: IO[Any]) -> None:
     import fcntl
 
     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def rightmemory_command(argv: list[str]) -> str:
+    """Render a CLI action for the current installation, even before PATH is refreshed."""
+    executable = Path(sys.executable).with_name("rightmemory.exe" if IS_WINDOWS else "rightmemory")
+    if executable.is_file():
+        argv = [str(executable), *argv[1:]]
+    if IS_WINDOWS:
+        return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+    return shlex.join(argv)
 
 
 def prepare_command(command: list[str]) -> list[str]:
