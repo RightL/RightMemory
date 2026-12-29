@@ -294,7 +294,12 @@ def register_web_process(
         web_launch_path(memory_root).unlink(missing_ok=True)
     _write_pid(web_pid_path(memory_root), pid)
     if ready:
-        _write_pid(web_ready_path(memory_root), pid)
+        mark_web_ready(memory_root, pid)
+
+
+def mark_web_ready(memory_root: Path, pid: int) -> None:
+    # Startup cleanup can be reading the registration while the server becomes ready.
+    _write_pid(web_ready_path(memory_root), pid)
 
 
 def _clear_web_registration(memory_root: Path, pid: int | None) -> None:
@@ -377,8 +382,9 @@ def _owned_launch_process(memory_root: Path, launch_id: str | None) -> tuple[int
 def _cleanup_failed_web_start(
     memory_root: Path, process: subprocess.Popen[bytes], launch_id: str | None,
 ) -> None:
-    owned = _owned_launch_process(memory_root, launch_id)
+    owned = None
     try:
+        owned = _owned_launch_process(memory_root, launch_id)
         if owned is not None:
             pid, identity = owned
             _write_pid(web_stop_path(memory_root), pid)

@@ -16,6 +16,7 @@ from rightmemory.web.process import (
     _wait_for_exit,
     _wait_for_web_registration,
     _wait_for_web_ready,
+    mark_web_ready,
     register_web_process,
     web_log_path,
     web_pid_path,
@@ -376,6 +377,18 @@ class WebStartupTests(unittest.TestCase):
         if os.name == "nt":
             self.assertEqual(taskkill.call_args.args[0], ["taskkill", "/PID", "12345", "/T", "/F"])
 
+    def test_timeout_reaps_launcher_even_when_registration_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            process = Mock(pid=12345)
+            process.poll.return_value = None
+            with (
+                patch("rightmemory.web.process._read_identity", side_effect=PermissionError),
+                patch("rightmemory.web.process.subprocess.run"),
+                self.assertRaises(PermissionError),
+            ):
+                _wait_for_web_registration(Path(tempdir), process, timeout_seconds=0, launch_id="this-launch")
+            process.wait.assert_called_once_with(timeout=5)
+
     def test_timeout_preserves_an_unrelated_existing_registration(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
@@ -496,7 +509,6 @@ class WebStartupTests(unittest.TestCase):
         from rightmemory.web.app import main as web_app_main
 
         ready_event = threading.Event()
-        registrations = []
         test = self
 
         class Server:
@@ -510,11 +522,9 @@ class WebStartupTests(unittest.TestCase):
                 test.assertTrue(ready_event.wait(timeout=2))
                 server.should_exit = True
 
-        def record_registration(memory_root, pid, *, ready=False):
-            register_web_process(memory_root, pid, ready=ready)
-            registrations.append(ready)
-            if ready:
-                ready_event.set()
+        def announce_ready(memory_root, pid):
+            mark_web_ready(memory_root, pid)
+            ready_event.set()
 
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
@@ -523,13 +533,14 @@ class WebStartupTests(unittest.TestCase):
                 patch("rightmemory.web.app.create_web_app", return_value=object()),
                 patch("rightmemory.web.app.uvicorn.Config"),
                 patch("rightmemory.web.app.uvicorn.Server", return_value=Server()),
-                patch("rightmemory.web.app.register_web_process", side_effect=record_registration),
+                patch("rightmemory.web.app.register_web_process", wraps=register_web_process) as register,
+                patch("rightmemory.web.app.mark_web_ready", side_effect=announce_ready),
             ):
                 result = web_app_main(["--serve", "--memory-root", str(root)])
             self.assertFalse(web_ready_path(root).exists())
             self.assertFalse(web_pid_path(root).exists())
         self.assertEqual(result, 0)
-        self.assertEqual(registrations, [False, True])
+        register.assert_called_once_with(root, os.getpid())
 
     def test_managed_app_never_announces_ready_after_startup_failure(self):
         from rightmemory.web.app import main as web_app_main
