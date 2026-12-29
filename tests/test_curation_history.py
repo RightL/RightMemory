@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from rightmemory.curation_cli import main as curate_main
-from rightmemory.curation_history import CandidateHistory, history_rows
+from rightmemory.curation_history import MAX_RECENT_EVIDENCE_CHARS, CandidateHistory, history_rows
 from rightmemory.embedding_retrieval import EmbeddingServiceError
 from rightmemory.git_storage import git_blobs
 from rightmemory.learning import (
@@ -161,6 +161,19 @@ class CurationHistoryTests(IsolatedWriteTestBase):
         child = self.service.begin_child(task, "memory")
         self.assertTrue(Path(child["instructions_file"]).is_file())
         self._finish(task)
+
+    def test_recent_history_can_resume_with_smaller_search_pages(self):
+        items = self._seed([(timedelta(hours=1), "a" * 20_000), (timedelta(hours=2), "b" * 125_000)])
+        view = CandidateHistory(items, [])
+        short, long = history_rows(view.recent, max_chars=MAX_RECENT_EVIDENCE_CHARS)
+        self.assertNotIn("next_offset", short)
+        self.assertEqual(long["next_offset"], 100_000)
+        key = long["candidate_id"]
+        page, = view.search(self.root, key, offset=long["next_offset"])["matches"]
+        self.assertEqual(page["next_offset"], 124_000)
+        last, = view.search(self.root, key, offset=page["next_offset"])["matches"]
+        self.assertNotIn("next_offset", last)
+        self.assertEqual(len(last["evidence"]), 1_000)
 
     def test_real_completion_paging_cli_and_task_lifetime(self):
         evidence = "Ω" * 25_000

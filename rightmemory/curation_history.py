@@ -10,6 +10,8 @@ from .curation_batch import MAX_BATCH_EVIDENCE_CHARS
 from .learning import LearningCandidate, LearningClaim, processed_learning_candidates
 
 
+MAX_RECENT_EVIDENCE_CHARS = 120_000
+
 _LITERAL_GUIDE = (
     "Use space-separated terms likely to appear in the original text. "
     "Any term can match. Records matching more terms rank higher."
@@ -56,7 +58,7 @@ class CandidateHistory:
         """Keep session relationships, with full IDs only when needed to page."""
         sessions = {item["session_id"]: item["session_id"] for item in current}
         rows = []
-        for item in history_rows(self.recent):
+        for item in history_rows(self.recent, max_chars=MAX_RECENT_EVIDENCE_CHARS):
             session = sessions.setdefault(item["session_id"], len(sessions) + 1)
             row = [item["submitted_at"][:10], session, item["evidence"]]
             if "next_offset" in item:
@@ -113,9 +115,11 @@ class CandidateHistory:
         return result
 
 
-def history_rows(candidates: list[LearningCandidate], *, offset: int = 0) -> list[dict]:
+def history_rows(
+    candidates: list[LearningCandidate], *, offset: int = 0, max_chars: int = MAX_BATCH_EVIDENCE_CHARS,
+) -> list[dict]:
     """Share the context budget across records. Preserve IDs for lossless paging."""
-    remaining = MAX_BATCH_EVIDENCE_CHARS
+    remaining = max_chars
     sizes = {}
     for index, item in enumerate(sorted(candidates, key=lambda c: len(c.evidence))):
         size = min(len(item.evidence), remaining // (len(candidates) - index))

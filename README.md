@@ -680,8 +680,9 @@ The returned `backend` identifies which search ran. Curators receive query
 guidance for the configured search method. If semantic search fails, the
 `literal_fallback` response includes a `hint` for reformulating the query.
 
-The automatic context and each search response have separate limits of
-24,000 evidence characters. When a record has a `next_offset`, pass its
+The recent submissions shown automatically share a limit of 120,000 evidence
+characters. Each history search response can include up to 24,000 evidence
+characters. When a record has a `next_offset`, pass its
 `candidate_id` as the query and use `--offset` to continue reading.
 If historical Git objects cannot be read or verified, Update warns and
 continues with the current batch, provided the live store and task remain valid.
