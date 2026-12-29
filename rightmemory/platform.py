@@ -98,13 +98,12 @@ def detached_process_kwargs() -> dict[str, object]:
     flags = 0
     flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    # A hidden process still inherits a terminal/task host's Windows job.
-    # Explicit breakaway is rejected by jobs that do not allow it, including
-    # harmless accounting jobs and hosts that already use silent breakaway.
+    # A venv launcher's silent breakaway can leave a child in the outer host
+    # job. Request explicit breakaway through all jobs that allow it.
     job_flags = _windows_job_limit_flags()
-    if job_flags is None or job_flags & 0x0800:  # BREAKAWAY_OK
+    if job_flags is None or job_flags & (0x0800 | 0x1000):  # BREAKAWAY_OK | SILENT_BREAKAWAY_OK
         flags |= getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
-    elif not job_flags & 0x1000 and job_flags & 0x2000:
+    elif job_flags & 0x2000:
         # Neither explicit nor silent breakaway can escape kill-on-close.
         # Do not claim a daemon is detached when closing its host will kill it.
         raise RuntimeError(

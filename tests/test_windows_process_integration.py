@@ -94,13 +94,18 @@ class WindowsProcessIntegrationTests(unittest.TestCase):
             with self.subTest(job_flags=hex(flags)):
                 self._check_detached_process_job(flags)
 
+    def test_detached_process_survives_nested_launcher_jobs(self):
+        # The host requires explicit breakaway. A venv launcher adds a silent job inside it.
+        self._check_detached_process_job(0x2800, inner_flags=0x3000)
+
     def test_detached_process_refuses_native_non_breakaway_kill_job(self):
         self._check_detached_process_job(0x2000, refuse=True)
 
-    def _check_detached_process_job(self, flags, *, refuse=False):
+    def _check_detached_process_job(self, flags, *, inner_flags=None, refuse=False):
         import ctypes
 
         kernel, job = self._create_job(flags)
+        inner_job = None
         launcher = None
         child_pid = None
         try:
@@ -120,6 +125,9 @@ class WindowsProcessIntegrationTests(unittest.TestCase):
                 env=python_module_child_env(), text=True, creationflags=subprocess.CREATE_NO_WINDOW,
             )
             self.assertTrue(kernel.AssignProcessToJobObject(job, int(launcher._handle)), ctypes.get_last_error())
+            if inner_flags is not None:
+                _, inner_job = self._create_job(inner_flags)
+                self.assertTrue(kernel.AssignProcessToJobObject(inner_job, int(launcher._handle)), ctypes.get_last_error())
             output, _ = launcher.communicate("start\n", timeout=10)
             if refuse:
                 self.assertNotEqual(launcher.returncode, 0)
@@ -132,6 +140,8 @@ class WindowsProcessIntegrationTests(unittest.TestCase):
             self.assertFalse(self._wait_until(lambda: not process_exists(child_pid), timeout=0.5))
         finally:
             self._terminate_if_running(child_pid)
+            if inner_job:
+                kernel.CloseHandle(inner_job)
             if launcher is not None:
                 if launcher.poll() is None:
                     launcher.kill()
