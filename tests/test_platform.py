@@ -170,7 +170,7 @@ class PlatformHelperTests(unittest.TestCase):
         for job_flags, expected in (
             (0x2800, 0x9000200),  # Kill-on-close with explicit breakaway
             (0x3800, 0x9000200),  # Both breakaway modes are permitted
-            (0x3000, 0x8000200),  # Kill-on-close with automatic breakaway
+            (0x3000, 0x9000200),  # A silent inner job can have an explicit outer job
             (0x0000, 0x8000200),  # Accounting job does not kill on close
         ):
             with (

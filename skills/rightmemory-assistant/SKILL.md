@@ -11,7 +11,13 @@ Use the commands below or their matching assistant MCP tools. Keep this skill ac
 
 ## Retrieve Useful Context
 
-Retrieve when stored context could materially change how you understand or approach the work. Delegate that need to a native Retrieve subagent, with the bound root, session id, and this preparation command:
+Retrieve when stored context could materially change how you understand or approach the work.
+
+Consider whether the user's habits, preferences, or past feedback could influence
+the work or how you collaborate with them, even when unstated. If so, ask about
+them in the context of the decisions you face.
+
+Delegate that need to a native Retrieve subagent, with the bound root, session id, and this preparation command:
 
 ```bash
 rightmemory assistant --root <active-root> context --session <session-id>

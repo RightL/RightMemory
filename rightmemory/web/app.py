@@ -28,6 +28,7 @@ from .process import (
     MANAGED_WEB_ENV,
     clear_web_process_files,
     consume_web_stop_request,
+    mark_web_ready,
     register_web_process,
     validate_web_host,
 )
@@ -692,7 +693,7 @@ def main(argv: list[str] | None = None) -> int:
                 server.should_exit = True
                 return
             if managed and server.started and not ready:
-                register_web_process(root, os.getpid(), ready=True)
+                mark_web_ready(root, os.getpid())
                 ready = True
             time.sleep(0.1)
 
