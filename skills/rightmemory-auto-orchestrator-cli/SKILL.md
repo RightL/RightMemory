@@ -11,7 +11,11 @@ Use one stable session id throughout the conversation. Use the root selected by 
 
 ## Retrieve
 
-Retrieve when stored context could materially change how you understand or approach the work:
+Retrieve when stored context could materially change how you understand or approach the work.
+
+Consider whether the user's habits, preferences, or past feedback could influence
+the work or how you collaborate with them, even when unstated. If so, ask about
+them in the context of the decisions you face.
 
 ```bash
 rightmemory retrieve --session <session-id> "<context needed>"
