@@ -325,6 +325,22 @@ class SyncManager:
             SyncResult(status, message, operation_id=pulled.operation_id)
         )
 
+    def push_submissions(self) -> SyncResult:
+        """Recover local captures without fetching or running automatic repair on every wake."""
+        if not self.config.enabled:
+            return SyncResult("disabled", "sync disabled")
+        with self._cycle_locked_nonblocking() as acquired:
+            if not acquired:
+                return SyncResult("busy", "another sync cycle is already running")
+            # Git is the durable record, including a commit made just before a
+            # crash. A previous pull or a worker wake is not proof of a push.
+            pending = self._git(
+                "rev-list", "-1", "--full-history", "@{u}..HEAD", "--", "learning/candidates",
+            )
+            if pending.returncode == 0 and not pending.stdout.strip():
+                return SyncResult("fresh", "no local submissions awaiting sync")
+            return self.push()
+
     def background_sync(
         self,
         repair: SyncRepair | None = None,

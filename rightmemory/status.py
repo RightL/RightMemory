@@ -347,6 +347,11 @@ def collect_curation_section(memory_root: Path) -> tuple[SectionStatus, list[str
     candidates = list_learning_candidates(root)
     issues = [f"curation: {worker['error']}"] if worker.get("error") else []
     detail = [f"pending sources: {len(candidates)}"]
+    if failure := worker.get("sync_failure"):
+        issues.append(f"sync: {failure['error']}")
+        detail.append(f"submission sync: {failure['error']} (pending until the next sync)")
+    for domain, failure in worker.get("failures", {}).items():
+        detail.append(f"{domain}: {failure['error']} (next retry {failure.get('next_retry_at')})")
     for notice in notices:
         detail.append(f"{notice['domain']}: {notice['status']}; {notice['candidate_count']} pending")
         if notice.get("task_id"):

@@ -96,6 +96,14 @@ proceeds without waiting for another batch to accumulate.
 
 ## Native and Configured Execution
 
+Ordinary MCP confirms capture at the local Git commit. A temporary Git index
+isolates the single new evidence file from staged edits without checking out
+the entire repository. When local learning files differ from the base, a
+separate checkout verifies that local edits have not hidden an invalid base.
+Retrieval, retries and recovery all use the same committed identity. The worker
+can find unpushed submissions in Git even after a crash between commit and wake,
+so no second copy of the evidence or separate queue is needed.
+
 The shared service prepares isolated worktrees and publishes validated results for
 both executors. Configured submission wakes a single background worker. Native
 execution returns readiness to the main assistant, which delegates one parent to the
@@ -106,7 +114,11 @@ not a new delegation request.
 One parent claim holds up all later work, so a fixed attempt limit can leave
 curation idle long after a service recovers. The worker retries once after an
 hour, then daily. This limits how often a persistent failure can repeat model
-work while allowing recovery even when no new evidence arrives.
+work while allowing recovery even when no new evidence arrives. A successful
+remote sync can release a delay caused by an offline Git remote. The same
+claim and base checks still protect a prepared result. The worker finishes
+pending publication effects before trying to push later submissions so an
+unrelated Git failure cannot block that recovery.
 
 A task retains its selected evidence across attempts. One parent claim fences
 publication, and configured execution also guards its local parent and domain workers. Claims do
