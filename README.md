@@ -690,11 +690,11 @@ Withdrawn submissions are excluded. Reviewing old evidence leaves the pending
 queue, processing receipts, and ordinary retrieval unchanged. Window limits do
 not expire curated memory or delete Git history.
 
-Ordinary MCP submission commits evidence locally and wakes a single configured
-worker. The evidence is immediately available to local retrieval. With sync
-enabled, the worker pushes local submissions before checking whether the next
-batch is ready. The CLI and native assistant still report the result of their
-sync attempt on submission.
+Ordinary MCP submission commits evidence locally and wakes the configured
+worker. Local retrieval can use that evidence immediately. With sync enabled,
+the worker finishes any current task and checks Git for unpushed submissions
+before it goes idle, even when the next batch is still waiting. The CLI and
+native assistant report the result of their sync attempt on submission.
 
 The worker runs ready parent tasks and waits for the next deadline without
 invoking a model. New submissions interrupt that wait, and installation can
@@ -715,16 +715,19 @@ claim from another checkout. Replacement fences the old publication and does not
 carry over unpublished edits. One parent claim owns curation at a time, including
 single-domain maintenance; claims do not expire on a timer.
 
-If a submission push fails, the worker retries after one minute, doubling the
-delay up to one hour. A busy sync cycle gets a short recheck. The worker uses
-Git to find local submissions still awaiting sync after a restart. Ordinary MCP
-reports a failed worker launch immediately and flags blocked or repeated failures
-on later calls. Check `rightmemory status` for details and retry times.
+If a push fails, the local commit stays available. The next worker wake or
+regular sync can deliver it. A busy sync cycle gets a short recheck. With no
+further activity or sync watcher, other devices may have to wait. Submission
+and retrieval can restart a stopped worker with unfinished work, even when
+remote checks are disabled or not yet due. Ordinary MCP reports a failed
+worker launch on submission and flags blocked or repeated failures on later
+calls. Check `rightmemory status` for details.
 
 For curation, the configured worker retries one hour after the first failure and
-24 hours after each later failure, with no attempt limit. The next retry time
-survives restarts and appears in `curate worker status`. New submissions leave
-an active task's retry time unchanged. Before a task is claimed, the delay applies
+24 hours after each later failure, with no attempt limit. A successful remote
+sync allows an earlier retry when Git was offline. Model failures keep their
+original delay. The next retry time survives restarts and appears in
+`curate worker status`. Before a task is claimed, the delay applies
 only to the pending evidence that failed. A new batch or an explicit task
 replacement starts with no failures. Use `curate worker wake` to clear the delay
 and retry immediately while keeping the current claim.

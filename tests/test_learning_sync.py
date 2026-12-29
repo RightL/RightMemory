@@ -1,7 +1,8 @@
 import hashlib
 import json
 import os
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from rightmemory.config import SyncConfig
 from rightmemory.curation_worker import CurationWorker
@@ -20,18 +21,33 @@ from tests.sync_test_base import SyncTestBase
 
 
 class LearningSyncTests(SyncTestBase):
-    def test_other_push_clears_worker_warning_before_retry_deadline(self):
+    def test_retrieve_resumes_a_stopped_worker_without_a_remote_check(self):
+        from rightmemory.runtime import RightMemoryRuntime
+
+        submit_learning(self.device, "lab", "Record the tare weight.")
+        config = SimpleNamespace(role="retrieve", memory_root=self.device)
+        for status in ("disabled", "fresh"):
+            runtime = SimpleNamespace(config=config, _retrieve_sync_result=SyncResult(status, ""))
+            with self.subTest(status=status), patch.object(CurationWorker, "_start") as start:
+                RightMemoryRuntime._finish_retrieve_sync(runtime)
+                start.assert_called_once()
+        with patch.object(CurationWorker, "_live", return_value=True), patch.object(CurationWorker, "wake") as wake:
+            CurationWorker(self.device).recover()
+            wake.assert_not_called()
+
+    def test_other_push_clears_worker_warning_on_next_wake(self):
         (self.device / "rightmemory.toml").write_text("[sync]\nenabled = true\n")
         submit_learning(self.device, "lab", "Measure the empty tray.")
         worker = CurationWorker(self.device)
-        with patch.object(SyncManager, "push", return_value=SyncResult("offline", "offline")):
-            deadline = worker._sync_submissions(None)
-        failure = worker.status()["sync_failure"]
-        self.assertIsNotNone(failure)
-        self.assertEqual(worker._sync_submissions(failure), deadline)
+        service = Mock()
+        service.notices.return_value = []
+        with patch.object(SyncManager, "push", return_value=SyncResult("offline", "offline")) as push:
+            worker.run(service)
+            push.assert_called_once()
+        self.assertIsNotNone(worker.status()["sync_failure"])
         self.assertEqual(self._manager().push().status, "pushed")
         with patch.object(SyncManager, "push", side_effect=AssertionError("already pushed")):
-            self.assertIsNone(worker._sync_submissions(failure))
+            worker.run(service)
         self.assertIsNone(worker.status()["sync_failure"])
 
     def test_recover_commit_before_wake_and_push_before_batch_is_ready(self):
@@ -39,7 +55,7 @@ class LearningSyncTests(SyncTestBase):
         item = submit_learning(self.device, "lab", "Calibrate the scale.")
         worker = CurationWorker(self.device)
         with patch.object(worker, "_start") as start:
-            worker.recover(startup=True)
+            worker.recover()
             start.assert_called_once()
 
         def stop_after_push(deadline, observed_wake):

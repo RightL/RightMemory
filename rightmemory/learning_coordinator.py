@@ -39,6 +39,10 @@ class LearningUnavailable(RuntimeError):
         super().__init__(message)
         self.details = details or {}
 
+    @property
+    def offline(self) -> bool:
+        return self.details.get("sync", {}).get("status") == "offline"
+
 
 class LearningClaimLost(RuntimeError):
     """The task has been replaced, withdrawn, or completed by another owner."""
@@ -330,7 +334,9 @@ class LearningCoordinator:
         remote, branch = revision.split("/", 1)
         fetched = git_result(self.memory_root, "fetch", remote)
         if fetched.returncode:
-            raise LearningUnavailable("cannot reach synchronized candidate authority")
+            raise LearningUnavailable(
+                "cannot reach synchronized candidate authority", details={"sync": {"status": "offline"}},
+            )
         base = git(self.memory_root, "rev-parse", revision)
         self._advance_active(base)
         return base, _Upstream(remote, branch, revision, base)

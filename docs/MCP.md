@@ -50,7 +50,9 @@ Capture favors useful evidence before demanding a settled general rule. Preserve
 
 Ordinary `rightmemory_submit` returns empty success once the evidence is committed locally and the configured worker has been signaled. Pending evidence is available to relevant local retrieval immediately. When sync is enabled, the worker pushes the commit even if the batch is still waiting for more evidence. Other devices see the evidence after sync. The parent publishes reviewed changes later.
 
-If the reply is lost, retry with the same session, request ID and exact evidence. A warning that the worker could not start means the evidence is already saved. Leave it in place. The server checks for interrupted work at startup, and subsequent submissions or retrievals can wake a stopped worker. A temporary sync failure retries quietly. A blocked push or repeated failure prompts a warning on a later submission or retrieval. The server suppresses unchanged background warnings. Use `rightmemory status` to inspect failures and retry times.
+If the reply is lost, retry with the same session, request ID and exact evidence. A warning that the worker could not start means the evidence is already saved. Submitting or retrieving can wake a stopped worker with unfinished work. Opening the MCP connection alone leaves it idle.
+
+If a push fails, the next worker wake or regular sync can deliver the commit. A blocked push or repeated failure prompts a warning on a later submission or retrieval. The server suppresses unchanged background warnings. Use `rightmemory status` to inspect failures and curation retry times.
 
 Native assistant MCP also exposes `rightmemory_begin_curation` and `rightmemory_complete_curation` for the parent task. Update selects all three domains. Maintain can select all three or a single domain. Use `rightmemory_begin_curation_worker` to prepare each selected domain in the shared worktree. Record its result with `rightmemory_complete_curation_worker`, using the task ID, domain, and attempt returned by preparation. The parent reviews the combined result, commits any changes, and calls `rightmemory_complete_curation` to publish it.
 

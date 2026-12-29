@@ -325,7 +325,7 @@ class SyncManager:
             SyncResult(status, message, operation_id=pulled.operation_id)
         )
 
-    def push_submissions(self, *, defer: bool = False) -> SyncResult:
+    def push_submissions(self) -> SyncResult:
         """Recover local captures without fetching or running automatic repair on every wake."""
         if not self.config.enabled:
             return SyncResult("disabled", "sync disabled")
@@ -339,8 +339,6 @@ class SyncManager:
             )
             if pending.returncode == 0 and not pending.stdout.strip():
                 return SyncResult("fresh", "no local submissions awaiting sync")
-            if defer:
-                return SyncResult("deferred", "waiting for the next submission sync retry")
             return self.push()
 
     def background_sync(

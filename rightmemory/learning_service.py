@@ -61,7 +61,9 @@ class LearningService:
             from .curation_worker import CurationWorker
 
             try:
-                response["worker"] = CurationWorker(self.memory_root).wake()
+                response["worker"] = CurationWorker(self.memory_root).wake(
+                    sync_succeeded=response.get("sync", {}).get("status") == "pushed",
+                )
             except (OSError, ValueError, RuntimeError) as exc:
                 response["worker"] = {"status": "error", "error": str(exc)}
         return response if background else self._response(response)

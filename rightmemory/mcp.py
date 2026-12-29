@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import shlex
-import sys
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -127,8 +126,8 @@ class DefaultMcpBackend:
             return None
         return " ".join([receipt, *warnings, "Do not resubmit the evidence."])
 
-    def actionable_warning(self, *, recover: bool = False) -> str | None:
-        warning = _actionable_curation_warning(self.memory_root, recover=recover)
+    def actionable_warning(self) -> str | None:
+        warning = _actionable_curation_warning(self.memory_root)
         if warning == self._last_warning:
             return None
         self._last_warning = warning
@@ -242,27 +241,19 @@ def mcp_main(memory_root: Path, argv: list[str] | None = None) -> int:
     parser.parse_args([] if argv is None else argv)
     backend = DefaultMcpBackend(Path(memory_root).expanduser().resolve())
     try:
-        from .curation_worker import CurationWorker
-        try:
-            CurationWorker(memory_root).recover(startup=True)
-        except (OSError, ValueError, RuntimeError) as exc:
-            print(f"RightMemory worker recovery failed: {_error_detail(exc)}", file=sys.stderr)
         create_mcp_server(memory_root, backend=backend).run(transport="stdio")
     finally:
         backend.close()
     return 0
 
 
-def _actionable_curation_warning(memory_root: Path, *, recover: bool = False) -> str | None:
+def _actionable_curation_warning(memory_root: Path) -> str | None:
     from .curation_worker import CurationWorker
     try:
-        worker = CurationWorker(memory_root)
-        state = worker.status()
-        if recover and not state["live"]:
-            worker.recover()
+        state = CurationWorker(memory_root).status()
         warnings = []
         sync = state.get("sync_failure")
-        if sync and (sync["status"] not in {"offline", "error"} or sync["attempts"] > 1):
+        if sync and (sync["status"] != "offline" or sync["attempts"] > 1):
             warnings.append(
                 "RightMemory submission sync is pending. Other devices may be out of date. "
                 f"{_brief_detail(sync['error'])}. Inspect `rightmemory status`."
@@ -299,7 +290,7 @@ def _timed_default_retrieve_result(
 
         warning_started = time.perf_counter()
         try:
-            warning = backend.actionable_warning(recover=True)
+            warning = backend.actionable_warning()
         finally:
             timing.actionable_warning_ms = _elapsed_ms(warning_started)
 

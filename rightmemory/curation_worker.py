@@ -44,7 +44,7 @@ def wake_configured_curation(memory_root: Path) -> dict | None:
     from .learning_service import LearningService
     worker = CurationWorker(memory_root)
     if worker.has_work(LearningService(memory_root).notices()):
-        return worker.wake()
+        return worker.wake(sync_succeeded=True)
     return None
 
 
@@ -64,16 +64,19 @@ class CurationWorker:
         }
 
     def has_work(self, notices: list[dict]) -> bool:
-        failures = self._read().get("failures", {})
+        state = self._read()
+        if state.get("sync_failure"):
+            return True
+        failures = state.get("failures", {})
         return any(self._next_attempt_at(item, failures.get(item["domain"])) is not None
                    for item in notices)
 
-    def recover(self, *, startup: bool = False) -> None:
-        """A process may have exited after the local commit but before wake()."""
+    def recover(self) -> None:
+        """Resume interrupted local work on use without scanning the entire store."""
         if default_executor(self.memory_root) != "configured":
             return
         state = self._read()
-        if not startup and self._live(state):
+        if self._live(state):
             return
         if (state.get("pid") or state.get("sync_failure") or state.get("failures")
                 or any((self.memory_root / "learning" / "candidates").glob("*.json"))
@@ -103,13 +106,18 @@ class CurationWorker:
             deadline = max(deadline, datetime.fromisoformat(failure["next_retry_at"]))
         return deadline
 
-    def wake(self, *, python_executable: str | Path | None = None, retry_failed: bool = False) -> dict:
+    def wake(
+        self, *, python_executable: str | Path | None = None, retry_failed: bool = False,
+        sync_succeeded: bool = False,
+    ) -> dict:
         with self._locked("control.lock"):
             state = self._read()
             if retry_failed:
                 state["failures"] = {}
                 state["error"] = None
                 state.pop("sync_failure", None)
+            elif sync_succeeded:
+                self._resume_after_sync(state)
             state["wake"] = state.get("wake", 0) + 1
             self._write(state)
             if self._live(state):
@@ -157,45 +165,43 @@ class CurationWorker:
             stopped = self.stop(timeout_seconds=timeout_seconds)
             yield stopped
 
-    def _sync_submissions(self, previous: dict | None) -> datetime | None:
-        """Check for work on every wake, even while a batch is waiting or in retry."""
+    def _sync_submissions(self):
+        """Make one attempt before sleeping. A later wake can pick up a failed push."""
         from .config import load_sync_config
         from .sync import SyncManager, SyncResult
 
-        retry = datetime.fromisoformat(previous["next_retry_at"]) if previous else None
         try:
-            # Another sync may already have delivered the commit during the delay.
-            result = SyncManager(load_sync_config(self.memory_root)).push_submissions(
-                defer=retry is not None and retry > datetime.now(UTC),
-            )
+            return SyncManager(load_sync_config(self.memory_root)).push_submissions()
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-            result = SyncResult("error", f"{type(exc).__name__}: {exc}")
-        done = result.status in {"disabled", "pushed", "fresh"}
-        if done and not previous:
-            return None
-        with self._locked("control.lock"):
-            state = self._read()
-            if done:
-                state.pop("sync_failure", None)
-                deadline = None
-            elif result.status == "deferred":
-                deadline = retry
-            elif result.status == "busy":
-                deadline = datetime.now(UTC) + timedelta(seconds=5)
-            else:
-                attempts = (previous or {}).get("attempts", 0) + 1
-                delay = min(60, 2 ** min(attempts - 1, 6))
-                deadline = datetime.now(UTC) + timedelta(minutes=delay)
-                state["sync_failure"] = {
-                    "status": result.status, "attempts": attempts, "error": result.message,
-                    "next_retry_at": deadline.isoformat(),
-                }
-                print(f"submission sync: {result.message}", flush=True)
-            state["next_ready_at"] = deadline.isoformat() if deadline else None
-            self._write(state)
-            return deadline
+            return SyncResult("error", f"{type(exc).__name__}: {exc}")
+
+    def _record_submission_sync(self, state: dict, result) -> bool:
+        """Record delivery status and report whether a blocked task can resume."""
+        if result.status in {"disabled", "pushed", "fresh"}:
+            state.pop("sync_failure", None)
+            return result.status == "pushed" and self._resume_after_sync(state)
+        previous = state.get("sync_failure", {})
+        state["sync_failure"] = {
+            "status": result.status, "error": result.message,
+            "attempts": previous.get("attempts", 0) + 1,
+        }
+        print(f"submission sync: {result.message}", flush=True)
+        return False
+
+    @staticmethod
+    def _resume_after_sync(state: dict) -> bool:
+        """Only a confirmed remote sync can shorten a Git outage delay."""
+        failures = state.get("failures", {})
+        offline = [domain for domain, failure in failures.items() if failure.get("offline")]
+        for domain in offline:
+            del failures[domain]
+        if offline:
+            state["error"] = "; ".join(f"{key}: {value['error']}" for key, value in failures.items()) or None
+        return bool(offline)
 
     def run(self, service=None) -> int:
+        from .learning_coordinator import LearningUnavailable
+
         if service is None:
             from .learning_service import LearningService
             service = LearningService(self.memory_root)
@@ -215,11 +221,9 @@ class CurationWorker:
                         observed_wake = state.get("wake", 0)
                         if self._stop_requested(state):
                             return 0
-                    retry = self._sync_submissions(state.get("sync_failure"))
-                    if retry is not None:
-                        self._wait_for_work(retry, observed_wake)
-                        continue
                     progressed = False
+                    offline = False
+                    attempted_work = False
                     unavailable = set()
                     notices = service.notices()
                     for notice in notices:
@@ -235,7 +239,7 @@ class CurationWorker:
                             if attempt_at is None or attempt_at > datetime.now(UTC):
                                 continue
                         error = None
-                        outcome = None
+                        attempted_work = True
                         try:
                             result = service.run(
                                 domain, mode=notice.get("mode", "update"), scope=notice.get("scope", ""),
@@ -254,6 +258,7 @@ class CurationWorker:
                             error = result.get("reason") or f"curation returned {outcome}: {result.get('sync', '')}"
                         except Exception as exc:
                             error = f"{type(exc).__name__}: {exc}"
+                            offline = isinstance(exc, LearningUnavailable) and exc.offline
                         # Carry the failure count into a claim created during this attempt
                         # or its automatic replacement. If the task already finished,
                         # retain the attempted identity, never the next pending batch.
@@ -263,19 +268,34 @@ class CurationWorker:
                             state = self._read()
                             failures = state.setdefault("failures", {})
                             prior = failures.get(domain, {})
-                            continued = self._failure_matches(prior, notice) or self._failure_matches(prior, attempted)
+                            continued = prior.get("offline", False) == offline and (
+                                self._failure_matches(prior, notice) or self._failure_matches(prior, attempted)
+                            )
                             attempts = prior["attempts"] + 1 if continued else 1
                             delay = FIRST_RETRY_DELAY if attempts == 1 else REPEAT_RETRY_DELAY
                             failures[domain] = {
                                 "task_id": attempted.get("task_id"), "batch_id": attempted.get("batch_id"),
-                                "attempts": attempts, "error": error,
+                                "attempts": attempts, "error": error, "offline": offline,
                                 "next_retry_at": (datetime.now(UTC) + delay).isoformat(),
                             }
                             self._write(state)
                         print(f"{domain}: {error}", flush=True)
-                    notices = service.notices()
+                    # Finish existing work first. Claims and publication already
+                    # sync, so only check for leftover captures before going idle.
+                    sync = None
+                    if not progressed and not offline:
+                        with self._locked("control.lock"):
+                            if self._stop_requested(self._read()):
+                                return 0
+                        sync = self._sync_submissions()
+                    # A push can also reconcile incoming changes.
+                    if attempted_work or (sync and sync.status not in {"disabled", "fresh", "busy"}):
+                        notices = service.notices()
                     with self._locked("control.lock"):
                         state = self._read()
+                        busy = sync is not None and sync.status == "busy"
+                        if sync is not None and not busy:
+                            progressed = self._record_submission_sync(state, sync)
                         current = {notice["domain"]: notice for notice in notices}
                         previous = state.get("failures", {})
                         failures = {
@@ -288,12 +308,14 @@ class CurationWorker:
                             # A maintenance task can temporarily hide the pending Update batch.
                             state["failures"] = {**failures, "all": pending_update_failure}
                         state["error"] = "; ".join(f"{key}: {value['error']}" for key, value in failures.items()) or None
-                        self._write(state)
                         if state.get("wake", 0) != observed_wake:
                             progressed = True
                         deadline = None
                         if not progressed:
                             deadlines = []
+                            if busy:
+                                # The other sync may have captured its tip before our wake.
+                                deadlines.append(datetime.now(UTC) + timedelta(seconds=5))
                             for item in notices:
                                 attempt_at = self._next_attempt_at(item, failures.get(item["domain"]))
                                 if attempt_at is not None and (
@@ -341,9 +363,13 @@ class CurationWorker:
         self._write(state)
 
     def _stop_requested(self, state: dict) -> bool:
+        # A Windows venv launcher can receive a stop before the Python child
+        # takes over its registration. A new launch clears the previous stop.
         stop = state.get("stop")
-        return isinstance(stop, dict) and stop.get("pid") == os.getpid() and (
-            stop.get("identity") is None or stop["identity"] == process_identity(os.getpid())
+        if not isinstance(stop, dict) or state.get("pid") is None:
+            return False
+        return stop.get("pid") == state["pid"] and (
+            stop.get("identity") is None or stop["identity"] == state.get("identity")
         )
 
     def _live(self, state: dict) -> bool:
@@ -387,6 +413,7 @@ class CurationWorker:
         if not isinstance(failures, dict) or any(
             domain not in CURATION_SCOPES or not isinstance(value, dict)
             or type(value.get("attempts")) is not int or value["attempts"] < 0
+            or type(value.get("offline", False)) is not bool
             or not isinstance(value.get("error"), str)
             or (value.get("task_id") is not None and not isinstance(value["task_id"], str))
             or (value.get("batch_id") is not None and (
@@ -398,10 +425,8 @@ class CurationWorker:
         if "sync_failure" in state:
             sync = state["sync_failure"]
             if (not isinstance(sync, dict) or type(sync.get("attempts")) is not int or sync["attempts"] < 1
-                    or not isinstance(sync.get("status"), str) or not isinstance(sync.get("error"), str)
-                    or not isinstance(sync.get("next_retry_at"), str)):
-                raise ValueError("invalid submission sync retry state")
-            failures = {**failures, "sync": sync}
+                    or not isinstance(sync.get("status"), str) or not isinstance(sync.get("error"), str)):
+                raise ValueError("invalid submission sync failure state")
         for failure in failures.values():
             retry_at = failure.get("next_retry_at")
             if retry_at is not None:

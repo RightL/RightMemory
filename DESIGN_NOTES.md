@@ -114,7 +114,11 @@ not a new delegation request.
 One parent claim holds up all later work, so a fixed attempt limit can leave
 curation idle long after a service recovers. The worker retries once after an
 hour, then daily. This limits how often a persistent failure can repeat model
-work while allowing recovery even when no new evidence arrives.
+work while allowing recovery even when no new evidence arrives. A successful
+remote sync can release a delay caused by an offline Git remote. The same
+claim and base checks still protect a prepared result. The worker finishes
+pending publication effects before trying to push later submissions so an
+unrelated Git failure cannot block that recovery.
 
 A task retains its selected evidence across attempts. One parent claim fences
 publication, and configured execution also guards its local parent and domain workers. Claims do

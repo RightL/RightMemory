@@ -81,27 +81,41 @@ class CurationWorkerTests(unittest.TestCase):
         self.assertEqual(state["failures"], {})
         self.assertNotIn("pid", state)
 
-    def test_sync_retries_survive_restart_and_clear_on_success(self):
-        (self.root / "rightmemory.toml").write_text("[sync]\nenabled = true\n")
+    def test_confirmed_sync_releases_offline_delays_only(self):
+        from rightmemory.learning_coordinator import LearningUnavailable
+
+        for task, offline in ((None, True), ("prepared", True), ("model", False)):
+            with self.subTest(task=task):
+                service = FakeService()
+                service.task_id = task
+                service.pending = {"all": 1}
+                service.error = LearningUnavailable(
+                    "offline", details={"sync": {"status": "offline"}},
+                ) if offline else RuntimeError("model unavailable")
+                with self.retry_clock(stop_after=2) as clock:
+                    self.worker.run(service)
+                    deadline = clock[0] + timedelta(days=1)
+                with patch.object(CurationWorker, "_start"), patch(
+                    "rightmemory.learning_service.LearningService", return_value=service,
+                ):
+                    self.worker.wake()
+                    self.assertEqual(self.worker.status()["failures"]["all"]["next_retry_at"], deadline.isoformat())
+                    wake_configured_curation(self.root)
+                service.error = None
+                with self.retry_clock() as clock:
+                    start = clock[0]
+                    self.worker.run(service)
+                    self.assertEqual(clock[0], start if offline else deadline)
+                self.assertEqual(service.calls, ["all"] * 3)
+
+    def test_stop_while_launcher_hands_off_to_python_child(self):
+        registration = {"pid": os.getpid() + 1, "identity": "launcher"}
+        self.worker._write({**registration, "stop": registration})
         service = FakeService()
-        service.pending = {}
-        with patch.object(SyncManager, "push", side_effect=[
-            SyncResult("offline", "offline"), SyncResult("offline", "offline"),
-        ]) as push, self.retry_clock(stop_after=2) as clock:
-            start = clock[0]
-            self.worker.run(service)
-            self.assertEqual(push.call_count, 2)
-            failure = self.worker.status()["sync_failure"]
-            self.assertEqual(failure["attempts"], 2)
-            self.assertEqual(failure["next_retry_at"], (start + timedelta(minutes=3)).isoformat())
-        self.worker = CurationWorker(self.root)
-        with patch.object(SyncManager, "push", return_value=SyncResult("pushed", "")) as push, \
-                self.retry_clock() as clock:
-            self.worker.run(service)
-            self.assertEqual(clock[0].isoformat(), failure["next_retry_at"])
-            push.assert_called_once()
-        self.assertIsNone(self.worker.status()["sync_failure"])
+        self.assertEqual(self.worker.run(service), 0)
         self.assertFalse(service.calls)
+        self.assertNotIn("pid", self.worker._read())
+        self.assertNotIn("stop", self.worker._read())
 
     def test_busy_sync_and_new_wake_during_push_are_rechecked_before_exit(self):
         (self.root / "rightmemory.toml").write_text("[sync]\nenabled = true\n")
@@ -109,8 +123,7 @@ class CurationWorkerTests(unittest.TestCase):
         service.pending = {}
         calls = []
 
-        def sync(*, defer):
-            self.assertFalse(defer)
+        def sync():
             calls.append(clock[0])
             if len(calls) == 1:
                 return SyncResult("busy", "")
@@ -466,7 +479,7 @@ class CurationWorkerTests(unittest.TestCase):
         service.notices.return_value = [{"domain": "all", "task_id": "t", "ready": True}]
         with patch("rightmemory.learning_service.LearningService", return_value=service), patch.object(CurationWorker, "wake") as wake:
             wake_configured_curation(self.root)
-            wake.assert_called_once_with()
+            wake.assert_called_once_with(sync_succeeded=True)
 
     @unittest.skipIf(os.name == "nt", "POSIX subprocess lock boundary")
     def test_stop_waits_for_the_inflight_batch_and_prevents_the_next(self):
