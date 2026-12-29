@@ -4,7 +4,7 @@ For native assistant execution, use `rightmemory assistant --root /absolute/memo
 
 The `rightmemory mcp` server described below keeps the existing internal role backend and its ordinary-agent contract.
 
-For a new [Codex team installation](../README.md#joining-a-team-that-uses-codex),
+When you [install with `--codex-mcp`](../README.md#install-from-a-settings-file),
 the installer previews and registers `mcp_servers.rightmemory` in the active
 Codex home. It uses the installed Python by absolute path, sets the working
 directory and `RIGHTMEMORY_ROOT` to the personal store, and appends the usage
@@ -67,9 +67,10 @@ If the reply is lost, retry with the same session, request ID and exact evidence
 If a push fails, the next worker wake or regular sync can deliver the commit. A blocked push or repeated failure prompts a warning on a later submission or retrieval. The server suppresses unchanged background warnings. Use `rightmemory status` to inspect failures and curation retry times.
 
 Retrieval can also wake the worker after a restart or when configured
-maintenance needs a fresh check. In review mode, a later retrieval offers
-one reminder per outstanding condition. The worker checks sizes in the
-background, and the reminder itself makes no changes. See
+maintenance needs a fresh check. In `review` mode, a later retrieval asks
+once per outstanding condition for permission to run maintenance. The worker
+checks sizes in the background. The reminder carries the command for this
+store and generates no proposed edits. See
 [maintenance settings](../README.md#curation-execution-and-recovery).
 
 Native assistant MCP also exposes `rightmemory_begin_curation` and `rightmemory_complete_curation` for the parent task. Update selects all three domains. Maintain can select all three or a single domain. Use `rightmemory_begin_curation_worker` to prepare each selected domain in the shared worktree. Record its result with `rightmemory_complete_curation_worker`, using the task ID, domain, and attempt returned by preparation. The parent reviews the combined result, commits any changes, and calls `rightmemory_complete_curation` to publish it.

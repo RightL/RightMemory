@@ -65,41 +65,42 @@ PowerShell 5.1 or newer. WSL can use the Linux commands above.
 More options: [uv install](https://docs.astral.sh/uv/getting-started/installation/),
 [git install](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
 
-### Joining a team that uses Codex
+### Install from a settings file
 
-If a teammate gave you a private `team.toml`, sign in to Codex with your own
-account, clone this repository and run one command from its directory.
+For a new personal store, start with a [settings file](#settings-file-examples)
+or a private copy from someone you trust. Sign in to the CLI agent you plan to
+use. From the extracted package or repository, run the command for your system.
 
 ```powershell
-.\install.ps1 --mode cli-agent --config "$HOME\Documents\team.toml"
+.\install.ps1 --mode cli-agent --config .\settings.toml --codex-mcp
 ```
 
 ```bash
-./install.sh --mode cli-agent --config "$HOME/Documents/team.toml"
+./install.sh --mode cli-agent --config ./settings.toml --codex-mcp
 ```
 
-Review the two service addresses and the proposed global Codex changes. All
-projects use your personal store at `~/.rightmemory` by default. Your files
-and Git history stay on this computer. The embedding service processes queries
-and source text, including entries that may never appear in a result. Decision
-receives the query and complete candidate entries. Use services you trust with
-the whole store. Codex uses your account for writing and for search when a
-retrieval service fails.
+`--codex-mcp` connects all your Codex projects to one personal store, by
+default `~/.rightmemory`. Review the global changes and restart Codex after
+installation. Omit this flag for the regular CLI skill, including Claude Code.
+For an API model configuration use `--mode standalone`. A settings file alone
+leaves global Codex instructions and MCP registration untouched.
 
-Updates run automatically. Choose **review** to get a reminder before cleanup,
-or **automatic** to allow maintenance to rewrite and delete material. Weekly
-maintenance starts off. Confirm the installation, then restart Codex. Run
-`rightmemory status` to see pending updates, the latest results, sizes and
-retry times. You do not need to create a scheduled task. On Windows the
-installer adds the CLI to the current PowerShell session and prints how to
-add it to future terminals. The Codex connection uses an absolute path.
+Review any service addresses before confirming. Embedding and ranking can
+send queries and source text from the whole store. Decision receives queries
+and complete candidate entries. The store and its Git history live locally.
+Each service and model provider handles the content sent to it.
 
-The installer tests embedding, reranking and Decision directly with invented
-text. Add `--check-writes` to spend Codex allowance on a real Update and
-Maintenance in a temporary store. A failed check prints a retry command and
-leaves the installation in place. For an unattended install, `--yes` approves
-the global changes and selects review unless you pass `--maintenance automatic`.
-See [team settings](#team-settings) to prepare a template or change the mode.
+Updates run automatically. By default the installer asks whether maintenance
+may run without further permission. Answer **no** to get a reminder when any
+domain reaches $150\%$ of its limit. Weekly maintenance starts off. You can
+inspect results, sizes and pending work with `rightmemory status`. No scheduled
+task is needed. On Windows the installer makes the CLI available in the current
+PowerShell session and prints how to add it to future terminals.
+
+The installer probes only the retrieval services you configured, using
+invented text. Add `--check-writes` to test a real Update and Maintenance
+with CLI agents in a disposable store. This spends model allowance. A failed
+check prints a retry command and leaves the installation in place.
 
 ### Standard installation
 
@@ -207,16 +208,29 @@ The memory root must be a standalone, non-bare Git working tree. An existing tar
 
 Reinstall refreshes the selected daily entry and the three domain maintenance skills. Internal modes also install map maintenance and Manager. Switching modes removes an exact current installer-managed copy of the other daily entry; customized skill directories remain untouched. Historical templates, data, and reference copies are not scanned or cleaned by the installer. Use the upgrade explanation for agent-assisted cleanup when needed.
 
-### Team settings
+### Settings file examples
 
-Share a private TOML file containing the service addresses and model choices.
-Use the team's actual URLs in place of the example URLs. Keep account credentials,
-personal paths, sync settings and each user's maintenance choice out of the file.
+For Codex with agent retrieval, save the following as `settings.toml`.
+Replace the models with ones available to your account. The first model
+covers general work and retrieval. The second covers both Update and
+Maintenance, including the parent and all three domains.
 
 ```toml
 [agent_cli]
 provider = "codex"
+model = "gpt-6-luna"
+reasoning_effort = "medium"
 
+[update.agent_cli]
+model = "gpt-6.3-astra"
+reasoning_effort = "medium"
+```
+
+To use retrieval services, add the following tables with your own addresses.
+Decision is optional. The agent above handles fallback when a retrieval
+service fails. Omit these tables for agent-only retrieval.
+
+```toml
 [retrieve]
 backend = "embedding"
 
@@ -225,29 +239,19 @@ url = "http://127.0.0.1:8766"
 
 [retrieve.decision]
 url = "http://127.0.0.1:8788"
-
-[retrieve.agent_cli]
-model = "gpt-6-luna"
-reasoning_effort = "low"
-
-[update.agent_cli]
-model = "gpt-6-luna"
-reasoning_effort = "low"
-
-[curation-parent.agent_cli]
-model = "gpt-6-luna"
-reasoning_effort = "medium"
-
-[curation.history]
-recent_candidates = 10
 ```
 
-`--config` is for a fresh store only. It copies the settings into the user's
-`rightmemory.toml`. Future edits to the shared file do not affect that copy.
-The installer previews the global [Codex MCP connection](docs/MCP.md) and
-automatic-use instruction. It targets the Codex skills directory and skips
-the daily CLI orchestrator. Reinstall with `--mode cli-agent` and the same
-paths, omitting `--config` to preserve local choices.
+`--config` copies settings once into a fresh store's `rightmemory.toml`.
+Keep credentials and personal paths out of shared templates. Enable Git sync
+only after setting up a private upstream. To let each user decide about
+maintenance, omit `[curation.maintenance]`. Unattended setup with `--yes`
+defaults to asking before cleanup. Use `--maintenance automatic` to authorize
+automatic changes, including when the template already requests them.
+
+`--codex-mcp` previews the [Codex connection](docs/MCP.md) and the global
+usage instruction, installs skills in the active Codex home by default and
+skips the daily CLI orchestrator. Reinstall with the same mode and paths,
+omitting `--config` and `--codex-mcp`. Existing settings are preserved.
 
 ### Profiles
 
@@ -682,9 +686,11 @@ reviews all three contributions and publishes one consistent result. The
 normal limits still apply to the result.
 
 Retrieval and submission can wake the worker. It checks sizes in the background
-and rechecks after updates. In `review` mode, a subsequent MCP retrieval offers
-one reminder while the same reason persists. Ask for `maintain-rightmemory-system`
-to review the changes. In `automatic` mode the worker starts maintenance itself.
+and rechecks after updates. In `review` mode, the next CLI or MCP retrieval
+offers one reminder while the same reason persists. No edits or draft are
+created. After approval, run `rightmemory curate --root <memory-root> run
+--mode maintain --domain all` to use the configured models. In `automatic`
+mode the worker runs the same maintenance without asking.
 Set `weekly = true` for an additional check seven days after the last successful
 local all-domain maintenance, initially measured from the settings file's
 modification time. Missed weeks produce a single review on the next activity.
@@ -850,24 +856,21 @@ Git history is not rewritten by that removal.
 
 ### CLI-Agent Config
 
-CLI-agent mode uses a global provider plus role model settings. Most installs need a retrieve model and a default writer model; curation-parent, guidance-curator, skills-curator, insight, pruner, historian, and sync repair reuse the writer config unless you override them.
+`[agent_cli]` sets the provider and optional default model and reasoning
+effort. See the [two-model example](#settings-file-examples). A specific role
+can override the defaults. Switching providers drops the other provider's
+model and effort. Without a global model, missing non-retrieval roles look
+for a configured writer, starting with `update`.
 
-A minimal Codex setup:
+Update and Maintenance use `[update.agent_cli]` for Memory. The parent,
+guidance and skills inherit it unless their own role settings override it.
+Configured parents dispatch these roles through RightMemory's configured
+workers. A native parent started with `curate begin` can still delegate to
+host agents.
 
-```toml
-[agent_cli]
-provider = "codex"
-
-[retrieve.agent_cli]
-model = "gpt-5.6-luna"
-reasoning_effort = "high"
-
-[update.agent_cli]
-model = "gpt-5.6-sol"
-reasoning_effort = "xhigh"
-```
-
-`reasoning_effort` is an optional Codex-only role setting. RightMemory passes it on each SDK turn, so roles can use different effort levels without changing the user's global Codex config. Accepted values are `minimal`, `low`, `medium`, `high`, and `xhigh`.
+`reasoning_effort` is optional and applies only to Codex. RightMemory passes
+it on each SDK turn without changing the user's global Codex configuration.
+Accepted values are `minimal`, `low`, `medium`, `high` and `xhigh`.
 
 Add a role-specific table only when a role should use a different model or provider:
 
@@ -974,10 +977,10 @@ The optional `[retrieve.filter]` table (omitted by default) enables natural-lang
 ```toml
 [retrieve.filter]
 model = "gpt-6-luna"
-reasoning_effort = "low"
+reasoning_effort = "medium"
 ```
 
-Its defaults are `gpt-6-luna` and `low`; omit the table to return original entries directly without an extra LLM turn. Each filter call receives the complete query and kept source material, combines relevant information, and preserves conditions and uncertainty. Its final reply is ordinary language, without a selection-ID or JSON contract. The filter adds one model call; debug traces separate retrieval, decision, and filtering time and record candidate and output sizes. An empty corpus or zero-match decision result skips the filter. Filter errors and oversized replies are reported rather than silently returning unfiltered material.
+Its defaults are `gpt-6-luna` and `medium`. Omit the table to return original entries directly without an extra LLM turn. Each filter call receives the complete query and kept source material, combines relevant information, and preserves conditions and uncertainty. Its final reply is ordinary language, without a selection-ID or JSON contract. The filter adds one model call; debug traces separate retrieval, decision, and filtering time and record candidate and output sizes. An empty corpus or zero-match decision result skips the filter. Filter errors and oversized replies are reported rather than silently returning unfiltered material.
 
 Filter conversations are fresh, ephemeral Codex threads: they stay in memory and are not persisted as chats. Each call uses a temporary empty working directory, omits project documents and the automatic skills catalog, and explicitly disables every configured MCP server. Per-thread settings also disable delegation, optional environment and permission instructions, and optional tools. The filter inherits other Codex feature settings, including `features.respect_system_proxy`. Codex can still supply global user instructions and host tool definitions, so this is not a guaranteed context-free or tool-free model call. These settings apply to the filter without changing the user's global Codex configuration.
 

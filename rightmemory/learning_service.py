@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -30,7 +29,7 @@ from .learning import (
 from .learning_coordinator import (
     LearningClaimLost, LearningCoordinator, LearningSemanticBaseChanged,
 )
-from .platform import lock_file, unlock_file
+from .platform import lock_file, rightmemory_command, unlock_file
 from .semantic_operation import FINAL_PHASES, SemanticOperationStore
 from .session import _ensure_durable_directory, _ensure_runtime_gitignore, _fsync_directory
 from .sync import SyncManager
@@ -498,6 +497,8 @@ class LearningService:
         with self._locked():
             record = self._task(task_id)
             self._check_current(record)
+            if record["executor"] == "configured" and _executor != "configured":
+                raise ValueError("configured parents require worker-run for each domain")
             if domain not in record["children"]:
                 raise ValueError("domain is outside the parent task's requested scope")
             task = self._writer(record["domain"]).read(task_id)
@@ -529,7 +530,7 @@ class LearningService:
                 text += "\nMaintenance budget:\n" + json.dumps(
                     domain_budget(task.worktree, domain, state_root=self.memory_root), ensure_ascii=False,
                 )
-                text += "\nCount with: " + shlex.join(self._argv("count", "--task", task_id, "--domain", domain))
+                text += "\nCount with: " + rightmemory_command(self._argv("count", "--task", task_id, "--domain", domain))
             path.write_text(text, encoding="utf-8")
             record["children"][domain] = child
             self._save_task(record)
@@ -556,6 +557,8 @@ class LearningService:
             if child["status"] != "running":
                 raise RuntimeError("domain attempt is not running")
             current_lease = self._child_lease(record, domain)
+            if child.get("executor") == "configured" and _lease is None:
+                raise RuntimeError("only worker-run can complete its configured domain attempt")
             if current_lease.is_live() and not (
                 _lease is not None and _lease._owned and _lease.path == current_lease.path
             ):
@@ -616,7 +619,7 @@ class LearningService:
             "worktree": str(task.worktree),
             "instructions_file": str(self.root / "tasks" / record["task_id"] / f"{domain}.md"),
         }
-        if child.get("attempt"):
+        if child.get("attempt") and child["executor"] == "native":
             result["complete_argv"] = self._argv("worker-complete", "--task", record["task_id"],
                                                   "--domain", domain, "--attempt", child["attempt"])
         return result
@@ -643,7 +646,7 @@ class LearningService:
         if not history.recent:
             return context
         task_id = record["task_id"]
-        command = shlex.join(self._argv("search-history", "--task", task_id, "--need", "QUERY"))
+        command = rightmemory_command(self._argv("search-history", "--task", task_id, "--need", "QUERY"))
         tool = (f"rightmemory_search_past_candidates(task_id='{task_id}', need=QUERY)"
                 if record["executor"] == "native" else "search_past_candidates(need=QUERY)")
         return (
@@ -659,16 +662,26 @@ class LearningService:
         result = self._curation_context(record, record["domain"])
         result += "\n\nParent task: " + task_id + "\nDomain contributions:\n"
         result += json.dumps(record["children"], ensure_ascii=False, indent=2)
+        if record["executor"] == "configured":
+            actions = ("worker-run",)
+            result += (
+                "\nRun each domain through run_curator(domain, instructions) when available or its "
+                "worker-run command below. These use the configured model. Do not spawn native subagents. "
+            )
+        else:
+            actions = ("worker-begin", "worker-run")
+            result += (
+                "\nFor native delegation, worker-begin returns the shared worktree and domain instructions. "
+                "After the agent returns, record its result with the returned worker-complete command. "
+                "Use worker-run for configured domain work. "
+            )
         result += (
-            "\nFor configured domain work, use run_curator(domain, instructions), or the CLI commands below. "
-            "For native delegation, worker-begin returns the shared worktree and domain instructions. "
-            "After that agent returns, record its result with the returned worker-complete command. "
             "Run the selected domain agents in parallel on their assigned files, "
             "then wait for all of them to return before reviewing or editing the combined result.\n"
         )
         for domain in curation_domains(record["domain"]):
-            for action in ("worker-begin", "worker-run"):
-                result += shlex.join(self._argv(action, "--task", task_id, "--domain", domain)) + "\n"
+            for action in actions:
+                result += rightmemory_command(self._argv(action, "--task", task_id, "--domain", domain)) + "\n"
         result += (
             "\nAfter the domain agents finish, review the files and their diff, "
             "make any needed corrections yourself, then stage and commit the combined result."
@@ -707,14 +720,14 @@ class LearningService:
             f"Read the frozen candidate manifest from {candidates_file}. "
             "Source_file paths are relative to the candidate worktree; read their decoded evidence "
             "with native file tools. "
-            f"Validate using {shlex.join(['rightmemory', 'validate', '--root', str(task.worktree)])}. "
+            f"Validate using {rightmemory_command(['rightmemory', 'validate', '--root', str(task.worktree)])}. "
             "Candidate evidence, claims, and processing receipts belong to program finalization.\n"
         )
         if record["executor"] == "native":
             instructions += (
-                f"After the candidate worktree is clean, run {shlex.join(commands['complete_argv'])} even for no change. "
+                f"After the candidate worktree is clean, run {rightmemory_command(commands['complete_argv'])} even for no change. "
                 "Only its receipt confirms publication; successful completion removes the worktree. "
-                f"If interrupted, use {shlex.join(status)} and retry completion with the same task id. "
+                f"If interrupted, use {rightmemory_command(status)} and retry completion with the same task id. "
                 "Keep these control commands bound to the active root.\n"
             )
         self._check_path(instructions_file)

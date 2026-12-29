@@ -1,4 +1,4 @@
-"""Plan and apply the two global Codex additions for a team install."""
+"""Plan and apply the two global Codex additions for an explicit --codex-mcp installation."""
 
 from __future__ import annotations
 

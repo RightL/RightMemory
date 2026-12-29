@@ -6,8 +6,8 @@ set -u
 for argument in "$@"; do
   if [ "$argument" = "-h" ] || [ "$argument" = "--help" ]; then
     echo "Usage: ./install.sh [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]"
-    echo "Team:  ./install.sh --mode cli-agent --config <team.toml> [--maintenance review|automatic] [--yes] [--check-writes] [<memory-root> <skills-target>]"
-    echo "--yes confirms global Codex setup. --check-writes spends Codex allowance on a disposable store."
+    echo "Setup: ./install.sh --mode cli-agent|standalone --config <settings.toml> [--codex-mcp] [--maintenance review|automatic] [--yes] [--check-writes] [<memory-root> <skills-target>]"
+    echo "--yes accepts the selected settings. --check-writes tests CLI agents on a disposable store."
     exit 0
   fi
 done

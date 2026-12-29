@@ -11,7 +11,17 @@ An explicit request to change these surfaces authorizes the requested maintenanc
 
 Use the user's exact root or profile. Otherwise run `rightmemory status` from the task's working directory and use its reported root. If the root remains unknown, ask rather than guessing.
 
-For a read-only request, inspect relevant Memory and its references, using `rightmemory reference schema` and `rightmemory reference memory`, and report your findings without editing. For requested changes, prepare an isolated task:
+For a read-only request, inspect relevant Memory and its references, using `rightmemory reference schema` and `rightmemory reference memory`, and report your findings without editing.
+
+For requested changes, check `<active-root>/.runtime/install.stamp`. In `cli-agent` or `standalone` mode, use the configured models unless the user explicitly requests native execution.
+
+```bash
+rightmemory curate --root <active-root> run --domain memory --mode maintain --scope "<requested scope>"
+```
+
+Report the returned result, including any incomplete work. Stop here for configured execution. Do not switch to a different model after a failure.
+
+For native execution, prepare the isolated task and act as its parent.
 
 ```bash
 rightmemory curate --root <active-root> begin --domain memory --mode maintain --scope "<requested scope>"

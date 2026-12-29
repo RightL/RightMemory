@@ -26,10 +26,10 @@ class FilterConfigurationTests(unittest.TestCase):
         )
         return load_config("retrieve", self.root)
 
-    def test_filter_is_opt_in_and_defaults_to_luna_low(self):
+    def test_filter_is_opt_in_and_defaults_to_luna_medium(self):
         self.assertIsNone(self.load().retrieve_filter)
         self.assertEqual(self.load("[retrieve.filter]\n").retrieve_filter,
-                         AgentCliConfig("codex", "gpt-6-luna", "low"))
+                         AgentCliConfig("codex", "gpt-6-luna", "medium"))
 
     def test_filter_settings_are_independent_of_fallback(self):
         config = self.load('[retrieve.agent_cli]\nprovider="codex"\nmodel="gpt-6-luna"\nreasoning_effort="high"\n'

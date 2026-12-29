@@ -1,4 +1,4 @@
-"""Check team services directly and optionally exercise a disposable Codex store."""
+"""Check configured retrieval services and optionally test CLI agents in a disposable store."""
 from __future__ import annotations
 
 import argparse
@@ -47,9 +47,9 @@ def _writer_settings(root: Path) -> str:
     lines = ["[curation.batch]", "trigger_candidates = 1"]
     for role in (CURATION_PARENT_ROLE, *DOMAIN_ROLES.values()):
         settings = load_config(role, memory_root=root).agent_cli
-        if settings is None or settings.provider != "codex":
-            raise _CheckError(f"Configure a Codex agent for {role}.")
-        lines.extend([f"[{role}.agent_cli]", 'provider = "codex"'])
+        if settings is None:
+            raise _CheckError(f"Configure a CLI agent for {role}.")
+        lines.extend([f"[{role}.agent_cli]", f'provider = "{settings.provider}"'])
         for key in ("model", "reasoning_effort"):
             value = getattr(settings, key)
             if value is not None:
@@ -86,14 +86,14 @@ def _check_writes(root: Path) -> None:
             submit_learning(scratch, "setup-check", _PASSAGE)
             service = LearningService(scratch)
             for mode in ("update", "maintain"):
-                print(f"  [check] Codex {mode} in a temporary memory store", flush=True)
+                print(f"  [check] CLI agent {mode} in a temporary memory store", flush=True)
                 result = service.run(mode=mode)
                 if (result.get("status") != "completed" or result.get("mode") != mode
                         or not result.get("landed_commit") or result.get("effects_error")
                         or any(effect["status"] != "done" for effect in result.get("effects", ()))):
-                    raise _CheckError(f"Temporary {mode} did not complete. Check Git and Codex access.")
+                    raise _CheckError(f"Temporary {mode} did not complete. Check Git and CLI agent access.")
                 outcome = "changes saved" if result["changed_paths"] else "no changes needed"
-                print(f"  [ok] Codex {mode} completed ({outcome})", flush=True)
+                print(f"  [ok] CLI agent {mode} completed ({outcome})", flush=True)
         finally:
             for key, value in saved.items():
                 if value is None:
@@ -111,7 +111,7 @@ def _check_writes(root: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--check-writes", action="store_true", help="Use Codex allowance for temporary writes.")
+    parser.add_argument("--check-writes", action="store_true", help="Use CLI agent allowance for temporary writes.")
     args = parser.parse_args(argv)
     root = args.root.expanduser().resolve()
     try:
@@ -120,7 +120,13 @@ def main(argv: list[str] | None = None) -> int:
         print("  [fail] Check the retrieval configuration in rightmemory.toml.")
         return 1
     failed = False
-    for name, check in (("embedding and reranking", _check_embedding), ("Decision", _check_decision)):
+    services = (
+        ("embedding and reranking", config.embedding, _check_embedding),
+        ("Decision", config.retrieve_decision, _check_decision),
+    )
+    for name, settings, check in services:
+        if settings is None:
+            continue
         try:
             check(config)
         except _CheckError as exc:
@@ -141,10 +147,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [fail] {exc}")
             failed = True
         except Exception as exc:
-            print(f"  [fail] Temporary write check ({type(exc).__name__}). Check Git, Codex login and model access.")
+            print(f"  [fail] Temporary write check ({type(exc).__name__}). Check Git, CLI agent login and model access.")
             failed = True
     else:
-        print("  [skip] Codex Update and Maintenance were not tested.")
+        print("  [skip] Update and Maintenance were not tested.")
     return int(failed)
 
 

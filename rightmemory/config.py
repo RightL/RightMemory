@@ -488,7 +488,7 @@ def _retrieve_filter_config(value: object) -> AgentCliConfig:
         raise ValueError(f"{context} must be a TOML table")
     _reject_unknown_keys(value, {"model", "reasoning_effort"}, context)
     model = value.get("model", "gpt-6-luna")
-    effort = value.get("reasoning_effort", "low")
+    effort = value.get("reasoning_effort", "medium")
     if not isinstance(model, str) or not model.strip():
         raise ValueError(f"{context}.model must be a non-empty string")
     if not isinstance(effort, str) or effort.strip() not in CODEX_REASONING_EFFORTS:
@@ -560,7 +560,14 @@ def _embedding_config(value: object) -> EmbeddingRetrieveConfig:
 
 
 def _fallback_executor_section(data: dict[str, object], role: str) -> tuple[str, dict[str, object]] | None:
-    for candidate in MODEL_FALLBACK_ROLES:
+    defaults = data.get("agent_cli")
+    candidates = MODEL_FALLBACK_ROLES
+    if isinstance(defaults, dict) and "model" in defaults:
+        # Only curation inherits Update ahead of the configured general model.
+        if role != CURATION_PARENT_ROLE and role not in CURATOR_ROLES:
+            return None
+        candidates = ("update",)
+    for candidate in candidates:
         if candidate == role:
             continue
         section = _role_section(data, candidate)
@@ -618,7 +625,13 @@ def _agent_cli_runtime_config(
         global_section = {}
     if not isinstance(global_section, dict):
         raise ValueError("[agent_cli] must be a TOML table")
-    _reject_unknown_keys(global_section, {"provider"}, "[agent_cli]")
+    _reject_unknown_keys(global_section, {"provider", "model", "reasoning_effort"}, "[agent_cli]")
+    default_provider = global_section.get("provider")
+    if "model" in global_section or "reasoning_effort" in global_section:
+        if default_provider not in ("codex", "claude"):
+            raise ValueError("[agent_cli] defaults require a provider")
+        if "reasoning_effort" in global_section and default_provider != "codex":
+            raise ValueError('[agent_cli].reasoning_effort requires provider = "codex"')
 
     role_cli = role_section.get("agent_cli", {})
     if role_cli is None:
@@ -638,10 +651,12 @@ def _agent_cli_runtime_config(
     if provider not in {"codex", "claude"}:
         raise ValueError("agent_cli provider must be one of: claude, codex")
 
-    model = _optional_agent_cli_model(executor_role, role_cli.get("model"))
+    # A role switching providers must not receive another provider's model.
+    defaults = global_section if provider == default_provider else {}
+    model = _optional_agent_cli_model(executor_role, role_cli.get("model", defaults.get("model")))
     reasoning_effort = _optional_agent_cli_reasoning_effort(
         executor_role,
-        role_cli.get("reasoning_effort"),
+        role_cli.get("reasoning_effort", defaults.get("reasoning_effort")),
     )
     if reasoning_effort is not None and provider != "codex":
         raise ValueError(f"[{executor_role}.agent_cli].reasoning_effort requires provider = \"codex\"")

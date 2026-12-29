@@ -486,6 +486,23 @@ class CodexSdkRunnerTests(unittest.TestCase):
                 self.assertEqual(call["config"], {"mcp_servers": {"rightmemory": {"enabled": False}}})
                 self.assertTrue(servers["rightmemory"]["enabled"])
 
+    def test_curation_keeps_domain_execution_in_configured_workers(self):
+        client = FakeSdkCodex([FakeSdkThread("thread-1")], config={
+            "mcp_servers": {"rightmemory": {"command": "synthetic"}},
+            "features": {"multi_agent": True, "multi_agent_v2": True},
+        })
+        runner = CodexSdkRunner(codex_factory=lambda config: client, archive_client_factory=fake_archive_client_factory)
+        self.addCleanup(runner.close)
+        runner.run_turn(
+            prompt="hello", provider_session_id=None, cwd=Path("/memory/root"),
+            model="example", reasoning_effort="medium", sandbox="full-access", curation=True,
+        )
+        config = client.start_calls[0]["config"]
+        self.assertFalse(config["mcp_servers"]["rightmemory"]["enabled"])
+        self.assertFalse(config["agents"]["enabled"])
+        self.assertFalse(config["features"]["multi_agent"])
+        self.assertFalse(config["features"]["multi_agent_v2"])
+
     def test_resumes_exact_thread_with_full_access(self):
         thread = FakeSdkThread("thread-1")
         codex = FakeSdkCodex([thread])

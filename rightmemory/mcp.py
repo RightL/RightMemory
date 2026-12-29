@@ -126,8 +126,8 @@ class DefaultMcpBackend:
             return None
         return " ".join([receipt, *warnings, "Do not resubmit the evidence."])
 
-    def actionable_warning(self) -> str | None:
-        warning = _actionable_curation_warning(self.memory_root)
+    def actionable_warning(self, *, after_retrieve: bool = False) -> str | None:
+        warning = _actionable_curation_warning(self.memory_root, after_retrieve=after_retrieve)
         if warning == self._last_warning:
             return None
         self._last_warning = warning
@@ -247,7 +247,7 @@ def mcp_main(memory_root: Path, argv: list[str] | None = None) -> int:
     return 0
 
 
-def _actionable_curation_warning(memory_root: Path) -> str | None:
+def _actionable_curation_warning(memory_root: Path, *, after_retrieve: bool) -> str | None:
     from .curation_worker import CurationWorker
     try:
         worker = CurationWorker(memory_root)
@@ -267,11 +267,8 @@ def _actionable_curation_warning(memory_root: Path) -> str | None:
                 f"RightMemory curation reported a failure: {_brief_detail(state['error'])}. "
                 f"Inspect {_worker_status_command(memory_root)}."
             )
-        if state.get("maintenance_review") and (reason := worker.take_review_notice()):
-            warnings.append(
-                f"RightMemory maintenance is due ({reason}). Ask whether the user wants to review "
-                "the proposed cleanup with maintain-rightmemory-system. Wait for approval before edits."
-            )
+        if after_retrieve and state.get("maintenance_review") and (notice := worker.take_review_notice()):
+            warnings.append(notice)
         return " ".join(warnings) or None
     except (OSError, ValueError, RuntimeError) as exc:
         return f"RightMemory could not inspect curation state: {_error_detail(exc)}"
@@ -298,7 +295,7 @@ def _timed_default_retrieve_result(
 
         warning_started = time.perf_counter()
         try:
-            warning = backend.actionable_warning()
+            warning = backend.actionable_warning(after_retrieve=True)
         finally:
             timing.actionable_warning_ms = _elapsed_ms(warning_started)
 

@@ -211,6 +211,9 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self._git("commit", "-m", "curate evidence", cwd=worktree)
 
     def _finish_children(self, task):
+        if task["executor"] == "configured":
+            with self._configured_executor(lambda *_: "No change"):
+                return [self.service.run_child(task["task_id"], domain) for domain in task["children"]]
         completed = []
         for domain in task["children"]:
             child = self.service.begin_child(task["task_id"], domain)
@@ -1095,9 +1098,11 @@ class LearningServiceTests(IsolatedWriteTestBase):
                 self.assertFalse(self.service.yield_failed_maintenance(task_id))
             finally:
                 lease.release()
-        child = self.service.begin_child(task_id, "memory")
-        self.assertFalse(self.service.yield_failed_maintenance(task_id))
-        self.service.complete_child(task_id, "memory", child["attempt"])
+        with self.assertRaisesRegex(ValueError, "worker-run"):
+            self.service.begin_child(task_id, "memory")
+        child = self.service.begin_child(task_id, "memory", _executor="configured")
+        with self.assertRaisesRegex(RuntimeError, "worker-run"):
+            self.service.complete_child(task_id, "memory", child["attempt"])
         self.assertEqual(self.service.coordinator.current_claim("all").task_id, task_id)
         self.assertTrue(self.service.yield_failed_maintenance(task_id))
         self.assertFalse(Path(task["worktree"]).exists())

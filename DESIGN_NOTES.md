@@ -96,10 +96,16 @@ proceeds without waiting for another batch to accumulate.
 
 ## Native and Configured Execution
 
-Team setup shares service and model choices while keeping one personal Git
-store per user. Global Codex registration gives every project access to that
-store. The preview names the services that receive source text. Each user
-decides whether maintenance may edit or delete content automatically.
+The settings file selects models and optional retrieval services independently
+of the host application. Registering one store across all Codex projects is
+a separate choice because it changes global settings. The preview identifies
+services that receive source text. Each user can choose whether maintenance
+may edit or delete content automatically.
+
+A configured parent runs domain work through the configured role backends.
+Using a host subagent here could bypass the chosen model or reasoning effort.
+Native parents retain host delegation. Approval reminders identify the store
+that triggered them so a project profile cannot redirect the cleanup.
 
 The existing configured worker owns maintenance readiness. Retrieval supplies
 the published commit it already read, so unchanged stores can skip another

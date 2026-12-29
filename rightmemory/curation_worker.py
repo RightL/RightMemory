@@ -22,7 +22,7 @@ from .curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE, maintenance_statu
 from .learning import CURATION_SCOPES
 from .platform import (
     detached_process_kwargs, lock_file, lock_file_nonblocking, process_command,
-    process_exists, process_identity, python_module_child_env, unlock_file,
+    process_exists, process_identity, python_module_child_env, rightmemory_command, unlock_file,
 )
 
 
@@ -85,6 +85,8 @@ class CurationWorker:
 
     def take_review_notice(self) -> str | None:
         """Offer review once per outstanding condition, without claiming a task."""
+        if not self._read().get("maintenance_check", {}).get("review"):
+            return None
         if load_curation_maintenance_config(self.memory_root).mode != "review":
             return None
         with self._locked("control.lock"):
@@ -94,7 +96,15 @@ class CurationWorker:
                 return None
             check["announced"] = True
             self._write(state)
-            return check["review"]
+            command = rightmemory_command([
+                "rightmemory", "curate", "--root", str(self.memory_root),
+                "run", "--mode", "maintain", "--domain", "all",
+            ])
+            return (
+                f"RightMemory maintenance is due ({check['review']}). No cleanup has been drafted or run. "
+                "Ask the user for permission to run maintenance across Memory, Guidance and Skills. "
+                f"Only after approval, run this command using the configured models: {command}"
+            )
 
     def has_work(self, notices: list[dict]) -> bool:
         state = self._read()

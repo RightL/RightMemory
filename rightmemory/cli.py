@@ -1701,11 +1701,17 @@ def _run_turn_with_notices(runtime: RightMemoryRuntime, run_turn: Callable[[], s
     output = run_turn()
     config = getattr(runtime, "config", None)
     if getattr(config, "role", None) == "retrieve":
+        from .curation_worker import CurationWorker
         from .learning_service import LearningService
 
         notices = LearningService(config.memory_root).notices()
         if any(item["status"] != "waiting" for item in notices):
             output += "\n\n" + json.dumps({"curation": notices}, ensure_ascii=False)
+        try:
+            if notice := CurationWorker(config.memory_root).take_review_notice():
+                output += "\n\n" + notice
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"Could not check maintenance reminders: {exc}", file=sys.stderr)
     return output
 
 

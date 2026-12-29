@@ -9,12 +9,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from rightmemory import install_core
-from rightmemory.install_core import InstallError, Installer, TeamSetup, _posix_data_home
+from rightmemory.install_core import InstallError, Installer, InstallConfig, _posix_data_home
 
 
 REPO_ROOT = Path(install_core.__file__).resolve().parents[1]
 
-TEAM_CONFIG = """\
+SERVICE_CONFIG = """\
 [agent_cli]
 provider = "codex"
 [retrieve]
@@ -42,7 +42,33 @@ def _snapshot(root: Path) -> tuple[tuple[str, str, bytes], ...]:
 
 
 class InstallCoreTests(unittest.TestCase):
-    def test_team_setup_requires_fresh_root_and_preserves_existing_config(self):
+    def test_template_install_is_independent_of_codex_registration_and_network_services(self):
+        for mode, source in (
+            ("cli-agent", '[agent_cli]\nprovider = "claude"\n'),
+            ("cli-agent", '[agent_cli]\nprovider = "codex"\n'),
+            ("standalone", '[retrieve.model]\nmodel_id="reader"\n[update.model]\nmodel_id="writer"\n'),
+        ):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                template = root / "settings.toml"
+                template.write_text(source + '[curation.maintenance]\nmode="off"\n', encoding="utf-8")
+                memory = root / "memory"
+                skills = root / "skills"
+                with (
+                    patch.object(install_core, "_verify_required_commands"),
+                    patch.object(Installer, "_install_runtime"),
+                    patch.object(Installer, "_check_setup"),
+                    patch.object(install_core, "plan_codex_setup") as register,
+                    patch("builtins.print"),
+                ):
+                    self.assertEqual(install_core.main([
+                        "--mode", mode, "--config", str(template), "--yes", str(memory), str(skills),
+                    ]), 0)
+                register.assert_not_called()
+                self.assertEqual((memory / "rightmemory.toml").read_bytes(), template.read_bytes())
+                self.assertTrue((skills / "rightmemory-auto-orchestrator").is_dir())
+
+    def test_config_setup_requires_fresh_root_and_preserves_existing_config(self):
         for existing in ("root", "config"):
             with self.subTest(existing=existing), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -52,30 +78,30 @@ class InstallCoreTests(unittest.TestCase):
                     installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                     installer.memory_root.mkdir()
                     (installer.memory_root / "rightmemory.toml").write_bytes(b"# personal config\n")
-                setup = TeamSetup(root / "team.toml", "automatic", yes=True, check_writes=False)
-                setup.template.write_text(TEAM_CONFIG, encoding="utf-8")
+                setup = InstallConfig(root / "settings.toml", "automatic", yes=True, check_writes=False, codex_mcp=True)
+                setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
                 before = _snapshot(root)
                 with (
                     patch.object(installer, "_curation_install_boundary") as boundary,
                     patch("builtins.print"),
                     self.assertRaisesRegex(InstallError, "fresh memory root"),
                 ):
-                    installer.run(team=setup)
+                    installer.run(setup=setup)
                 boundary.assert_not_called()
                 self.assertEqual(_snapshot(root), before)
 
-    def test_team_preflight_refuses_bad_config_or_consent_before_writes(self):
+    def test_config_preflight_refuses_bad_config_or_consent_before_writes(self):
         cases = (
-            (TEAM_CONFIG + "\n[curation.batch]\ntrigger_candidates = -1\n", ValueError),
-            (TEAM_CONFIG + "\n[curation.maintenance]\nmode = 'automatic'\n", InstallError),
-            (TEAM_CONFIG + "\n[sync]\nenabled = true\n", InstallError),
-            (TEAM_CONFIG.replace("retrieve.decision", "retrieve.filter"), ValueError),
-            (TEAM_CONFIG, InstallError),  # valid configuration, declined confirmation
+            (SERVICE_CONFIG + "\n[curation.batch]\ntrigger_candidates = -1\n", ValueError),
+            (SERVICE_CONFIG + "\n[curation.maintenance]\nmode = 'automatic'\n", InstallError),
+            (SERVICE_CONFIG + "\n[sync]\nenabled = true\n", InstallError),
+            (SERVICE_CONFIG.replace("retrieve.decision", "retrieve.filter"), ValueError),
+            (SERVICE_CONFIG, InstallError),  # valid configuration, declined confirmation
         )
         for template, error in cases:
             with self.subTest(template=template), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                setup = TeamSetup(root / "team.toml", "review", yes=False, check_writes=False)
+                setup = InstallConfig(root / "settings.toml", "review", yes=False, check_writes=False, codex_mcp=True)
                 setup.template.write_text(template, encoding="utf-8")
                 installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                 with (
@@ -84,18 +110,18 @@ class InstallCoreTests(unittest.TestCase):
                     patch("builtins.print"),
                     self.assertRaises(error),
                 ):
-                    installer.run(team=setup)
-                self.assertEqual(confirm.call_count, int(template == TEAM_CONFIG))
+                    installer.run(setup=setup)
+                self.assertEqual(confirm.call_count, int(template == SERVICE_CONFIG))
                 self.assertEqual(list(root.iterdir()), [setup.template])
 
-    def test_team_setup_protects_concurrent_codex_changes_before_and_after_bootstrap(self):
+    def test_config_setup_protects_concurrent_codex_changes_before_and_after_bootstrap(self):
         for late in (False, True):
             with self.subTest(late=late), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 codex = root / "codex"
                 codex.mkdir()
-                setup = TeamSetup(root / "team.toml", "review", yes=True, check_writes=False)
-                setup.template.write_text(TEAM_CONFIG, encoding="utf-8")
+                setup = InstallConfig(root / "settings.toml", "review", yes=True, check_writes=False, codex_mcp=True)
+                setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
                 installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                 settings = codex / "config.toml"
 
@@ -110,21 +136,21 @@ class InstallCoreTests(unittest.TestCase):
                     patch("builtins.print"),
                     self.assertRaises(InstallError if late else ValueError),
                 ):
-                    installer.run(team=setup)
+                    installer.run(setup=setup)
                 self.assertEqual(settings.read_bytes(), b"# New settings\n")
                 self.assertFalse((codex / "AGENTS.md").exists())
                 for name in ("rightmemory.toml", "MEMORY.md"):
                     self.assertEqual((installer.memory_root / name).exists(), late)
 
-    def test_team_install_and_reinstall_keep_personal_settings_and_single_daily_entry(self):
+    def test_config_install_and_reinstall_keep_personal_settings_and_single_daily_entry(self):
         for automatic in (False, True):
             with self.subTest(automatic=automatic), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 memory = root / "memory"
                 codex = root / "codex"
-                template = root / "team.toml"
-                template.write_text(TEAM_CONFIG, encoding="utf-8")
-                args = ["--mode", "cli-agent", "--config", str(template)]
+                template = root / "settings.toml"
+                template.write_text(SERVICE_CONFIG, encoding="utf-8")
+                args = ["--mode", "cli-agent", "--config", str(template), "--codex-mcp"]
                 if automatic:
                     args.append("--check-writes")
                 else:
@@ -133,7 +159,7 @@ class InstallCoreTests(unittest.TestCase):
                     patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(codex)}),
                     patch.object(install_core, "_verify_required_commands"),
                     patch.object(Installer, "_install_runtime"),
-                    patch.object(Installer, "_check_team_setup") as check,
+                    patch.object(Installer, "_check_setup") as check,
                     patch("builtins.print"),
                     patch("builtins.input", side_effect=["y", "y"]) as confirm,
                 ):
@@ -141,7 +167,7 @@ class InstallCoreTests(unittest.TestCase):
                     self.assertEqual(install_core.main(args + paths), 0)
                     self.assertEqual(confirm.call_count, 2 if automatic else 0)
                     check.assert_called_once_with(automatic)
-                    self.assertEqual(template.read_text(encoding="utf-8"), TEAM_CONFIG)
+                    self.assertEqual(template.read_text(encoding="utf-8"), SERVICE_CONFIG)
                     path = memory / "rightmemory.toml"
                     data = tomllib.loads(path.read_text(encoding="utf-8"))
                     self.assertEqual(data["curation"]["maintenance"], {
@@ -161,11 +187,11 @@ class InstallCoreTests(unittest.TestCase):
                     self.assertFalse((codex / "skills/rightmemory-auto-orchestrator").exists())
                     self.assertTrue((codex / "skills/maintain-rightmemory-system").is_dir())
 
-    def test_team_setup_rechecks_new_root_after_confirmation(self):
+    def test_config_setup_rechecks_new_root_after_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            setup = TeamSetup(root / "team.toml", "review", yes=False, check_writes=False)
-            setup.template.write_text(TEAM_CONFIG, encoding="utf-8")
+            setup = InstallConfig(root / "settings.toml", "review", yes=False, check_writes=False, codex_mcp=True)
+            setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
             installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
             memory = installer.memory_root / "MEMORY.md"
 
@@ -181,7 +207,7 @@ class InstallCoreTests(unittest.TestCase):
                 patch("builtins.print"),
                 self.assertRaisesRegex(InstallError, "fresh memory root"),
             ):
-                installer.run(team=setup)
+                installer.run(setup=setup)
             runtime.assert_not_called()
             self.assertEqual(memory.read_bytes(), b"# Concurrent changes\n")
             self.assertFalse((memory.parent / "rightmemory.toml").exists())

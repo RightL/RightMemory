@@ -46,6 +46,16 @@ class SetupCheckTests(unittest.TestCase):
         self.decision.score_helpful.assert_called_once()
         self.assertEqual(list(self.root.iterdir()), [self.config])
 
+    def test_only_configured_retrieval_services_are_contacted(self):
+        self.config.write_text('[agent_cli]\nprovider="claude"\n', encoding="utf-8")
+        self.assertEqual(setup_check.main(["--root", str(self.root)]), 0)
+        self.embedding.info.assert_not_called()
+        with self.config.open("a", encoding="utf-8") as handle:
+            handle.write('[retrieve]\nbackend="embedding"\n[retrieve.embedding]\nurl="http://localhost:8301"\n')
+        self.assertEqual(setup_check.main(["--root", str(self.root)]), 0)
+        self.embedding.info.assert_called_once()
+        self.decision.score_helpful.assert_not_called()
+
     def test_failure_cannot_be_hidden_by_fallback_or_disclose_server_content(self):
         self.embedding.info.side_effect = EmbeddingServiceError("example-only")
         with patch("rightmemory.runtime.RightMemoryRuntime") as runtime:
@@ -64,6 +74,12 @@ class SetupCheckTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.config])
 
     def test_opt_in_runs_both_publications_in_isolated_store(self):
+        self.config.write_text(
+            '[agent_cli]\nprovider="codex"\nmodel="general"\nreasoning_effort="medium"\n'
+            '[update.agent_cli]\nmodel="writer"\n[sync]\nenabled=true\n'
+            '[retrieve]\nbackend="embedding"\n[retrieve.embedding]\nurl="http://localhost:8301"\n'
+            'api_key="example-only"\n', encoding="utf-8",
+        )
         before = self.config.read_bytes()
         original_env = os.environ.get(MEMORY_ROOT_ENV), os.environ.get("PATH")
         calls = []
@@ -76,8 +92,8 @@ class SetupCheckTests(unittest.TestCase):
                 self.assertEqual(Path(os.environ[MEMORY_ROOT_ENV]), root)
                 self.assertFalse(load_sync_config(root).enabled)
                 self.assertNotIn("example-only", (root / "rightmemory.toml").read_text(encoding="utf-8"))
+                self.assertEqual((config.agent_cli.model, config.agent_cli.reasoning_effort), ("writer", "medium"))
                 if config.role == "curation-parent":
-                    self.assertEqual(config.agent_cli.model, "reviewer")
                     service = LearningService(root)
                     for domain in DOMAIN_ROLES:
                         service.run_child(curation_task_id, domain)

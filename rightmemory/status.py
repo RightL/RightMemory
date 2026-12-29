@@ -386,6 +386,8 @@ def collect_curation_section(memory_root: Path) -> tuple[SectionStatus, list[str
         due = "due" if maintenance["due"] else "not due"
         reason = f" ({maintenance['reason']})" if maintenance["reason"] else ""
         detail.append(f"maintenance: {maintenance['mode']}, weekly {weekly}, {due}{reason}")
+        if maintenance["mode"] == "review":
+            detail.append("  Ask before running. The reminder creates no draft and makes no changes.")
         if maintenance["weekly_at"]:
             detail.append(f"  weekly review due: {maintenance['weekly_at']}")
         for domain, budget in maintenance["budgets"].items():
