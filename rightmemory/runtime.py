@@ -1655,18 +1655,18 @@ class RightMemoryRuntime:
             return
 
         head, self._retrieved_head = self._retrieved_head, None
-        if head or result.status in {"synced", "ahead"}:
-            try:
-                from .curation_worker import wake_configured_curation
-                if result.status in {"synced", "ahead"}:
-                    wake_configured_curation(self.config.memory_root)
-                else:
-                    wake_configured_curation(self.config.memory_root, retrieved_head=head)
-            except Exception as exc:
-                print(
-                    f"warning: could not wake curation worker after retrieval: {exc}",
-                    file=sys.stderr,
-                )
+        try:
+            from .curation_worker import CurationWorker, wake_configured_curation
+            if result.status in {"synced", "ahead"}:
+                wake_configured_curation(self.config.memory_root)
+            elif head:
+                wake_configured_curation(self.config.memory_root, retrieved_head=head)
+            else:
+                # A stopped worker can have local deadlines even when sync is
+                # disabled, offline, or the next remote check is not due.
+                CurationWorker(self.config.memory_root).recover()
+        except Exception as exc:
+            print(f"warning: could not wake curation worker after retrieve: {exc}", file=sys.stderr)
 
         if retrieve_sync_needs_deferred(result):
             try:

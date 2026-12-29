@@ -162,9 +162,7 @@ class McpToolTests(unittest.TestCase):
         self.assertEqual(self.backend.calls, [])
 
 
-def _submission_response(
-    *, sync_status="pushed", worker_status="started", status="pending", created=True,
-):
+def _submission_response(*, worker_status="started", status="pending", created=True):
     return {
         "ok": True,
         "saved": True,
@@ -172,9 +170,7 @@ def _submission_response(
         "created": created,
         "pending_domains": ["memory", "guidance", "skills"] if status == "pending" else [],
         "status": status,
-        "sync": {"status": sync_status},
         "worker": {"status": worker_status},
-        "curation": [{"domain": "memory", "ready": True, "candidate_count": 20}],
     }
 
 
@@ -198,7 +194,7 @@ class DefaultMcpBackendTests(unittest.TestCase):
             )
 
         service_class.assert_called_once_with(root)
-        service.submit.assert_called_once_with("session", evidence, request_id, executor="configured")
+        service.submit.assert_called_once_with("session", evidence, request_id, executor="configured", background=True)
         self.assertFalse(result.is_error)
         self.assertEqual(result.content, [])
         self.assertIsNone(result.structured_content)
@@ -211,39 +207,31 @@ class DefaultMcpBackendTests(unittest.TestCase):
             "rightmemory.mcp._actionable_curation_warning", return_value=None,
         ):
             for status, created in (("pending", True), ("pending", False), ("completed", False)):
-                for sync_status in ("pushed", "disabled"):
-                    for worker_status in ("started", "running"):
-                        with self.subTest(status=status, created=created, sync=sync_status, worker=worker_status):
-                            service_class.return_value.submit.return_value = _submission_response(
-                                status=status, created=created,
-                                sync_status=sync_status, worker_status=worker_status,
-                            )
-                            result = call_tool(
-                                server,
-                                "rightmemory_submit",
-                                {"session_id": "session", "evidence": "Evidence"},
-                            )
+                for worker_status in ("started", "running"):
+                    with self.subTest(status=status, created=created, worker=worker_status):
+                        service_class.return_value.submit.return_value = _submission_response(
+                            status=status, created=created,
+                            worker_status=worker_status,
+                        )
+                        result = call_tool(
+                            server,
+                            "rightmemory_submit",
+                            {"session_id": "session", "evidence": "Evidence"},
+                        )
 
-                            self.assertFalse(result.is_error)
-                            self.assertEqual(result.content, [])
-                            self.assertIsNone(result.structured_content)
+                        self.assertFalse(result.is_error)
+                        self.assertEqual(result.content, [])
+                        self.assertIsNone(result.structured_content)
 
-    def test_saved_submissions_report_sync_and_worker_failures_without_error_flag(self):
+    def test_saved_submissions_report_worker_failures_without_error_flag(self):
         backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
         server = create_mcp_server(backend.memory_root, backend=backend)
-        cases = [
-            _submission_response(sync_status=status)
-            for status in ("offline", "conflict", "dirty", "pending")
-        ] + [
-            _submission_response(worker_status=status)
-            for status in ("error", "deferred")
-        ]
-        for response in cases:
-            with self.subTest(sync=response["sync"]["status"], worker=response["worker"]["status"]):
+        for status in ("error", "deferred"):
+            with self.subTest(worker=status):
                 with patch("rightmemory.learning_service.LearningService") as service_class, patch(
                     "rightmemory.mcp._actionable_curation_warning", return_value=None,
                 ):
-                    service_class.return_value.submit.return_value = response
+                    service_class.return_value.submit.return_value = _submission_response(worker_status=status)
                     result = call_tool(
                         server,
                         "rightmemory_submit",
@@ -254,25 +242,21 @@ class DefaultMcpBackendTests(unittest.TestCase):
                 self.assertEqual(len(result.content), 1)
                 self.assertIsNone(result.structured_content)
 
-    def test_saved_submission_reports_curation_status_inspection_failure(self):
+    def test_repeated_or_blocked_sync_warns_once_until_recovery(self):
         backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
-        response = _submission_response()
-        response["curation"] = {"status": "error", "error": "status unavailable"}
-        server = create_mcp_server(backend.memory_root, backend=backend)
-
-        with patch("rightmemory.learning_service.LearningService") as service_class, patch(
-            "rightmemory.mcp._actionable_curation_warning", return_value=None,
-        ):
-            service_class.return_value.submit.return_value = response
-            result = call_tool(
-                server,
-                "rightmemory_submit",
-                {"session_id": "session", "evidence": "Evidence"},
-            )
-
-        self.assertFalse(result.is_error)
-        self.assertEqual(len(result.content), 1)
-        self.assertIsNone(result.structured_content)
+        for status in ("offline", "conflict"):
+            failure = {"attempts": 1, "status": status, "error": status}
+            with patch("rightmemory.curation_worker.CurationWorker.status") as worker:
+                worker.return_value = {"live": True, "sync_failure": failure}
+                if status == "offline":
+                    self.assertIsNone(backend.actionable_warning())
+                    failure["attempts"] += 1
+                self.assertIsNotNone(backend.actionable_warning())
+                self.assertIsNone(backend.actionable_warning())
+                worker.return_value = {"live": True}
+                self.assertIsNone(backend.actionable_warning())
+                worker.return_value["sync_failure"] = failure
+                self.assertIsNotNone(backend.actionable_warning())
 
     def test_withdrawn_retry_returns_warning_even_when_sync_and_worker_are_healthy(self):
         backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
@@ -531,12 +515,14 @@ class McpSubmissionPersistenceTests(IsolatedWriteTestBase):
         self.backend = DefaultMcpBackend(self.root, codex_runner=Mock())
         self.server = create_mcp_server(self.root, backend=self.backend)
 
-    def test_sync_and_wake_failures_keep_saved_evidence_and_retry_does_not_duplicate(self):
+    def test_capture_survives_failed_wake_without_foreground_push_or_readiness_scan(self):
         evidence = "  Original evidence\n\n    preserve this code\n"
         arguments = {"session_id": "session", "evidence": evidence, "request_id": "request"}
         with patch(
-            "rightmemory.learning_service.SyncManager.push", side_effect=OSError("sync unavailable"),
+            "rightmemory.learning_service.SyncManager.push", side_effect=AssertionError("foreground push"),
         ) as push, patch(
+            "rightmemory.learning_service.LearningService.notices", side_effect=AssertionError("readiness scan"),
+        ), patch(
             "rightmemory.curation_worker.CurationWorker.wake", side_effect=RuntimeError("worker unavailable"),
         ) as wake, patch(
             "rightmemory.curation_worker.CurationWorker.status", return_value={"live": False},
@@ -563,7 +549,7 @@ class McpSubmissionPersistenceTests(IsolatedWriteTestBase):
         self.assertEqual(path.read_bytes(), captured_bytes)
         self.assertEqual(list_learning_candidates(self.root), candidates)
         self.assertEqual(self._git("status", "--short"), "")
-        self.assertEqual(push.call_count, 2)
+        push.assert_not_called()
         self.assertEqual(wake.call_count, 2)
 
     def test_capture_failure_has_error_flag_and_does_not_sync_or_wake(self):

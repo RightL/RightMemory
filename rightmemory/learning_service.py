@@ -24,7 +24,7 @@ from .isolated_write import WorktreeLease
 from .git_storage import git
 from .learning import (
     DOMAIN_ROLES, LEARNING_DOMAINS, LearningCandidate, LearningClaim, learning_claims,
-    learning_batch_candidate_ids, list_learning_candidates, parse_learning_claim, submit_learning,
+    list_learning_candidates, parse_learning_claim, read_learning_state, submit_learning,
     CURATION_SCOPES, curation_domains,
 )
 from .learning_coordinator import (
@@ -49,19 +49,25 @@ class LearningService:
 
     def submit(
         self, session_id: str, evidence: str, request_id: str | None = None,
-        *, executor: str = "native",
+        *, executor: str = "native", background: bool = False,
     ) -> dict[str, Any]:
         _validate_executor(executor)
+        if background and executor != "configured":
+            raise ValueError("background submission requires a configured worker")
         result = submit_learning(self.memory_root, session_id, evidence, request_id=request_id)
-        response = {"saved": True, **asdict(result), "sync": self._push()}
+        response = {"saved": True, **asdict(result)}
+        if not background:
+            response["sync"] = self._push()
         if executor == "configured":
             from .curation_worker import CurationWorker
 
             try:
-                response["worker"] = CurationWorker(self.memory_root).wake()
+                response["worker"] = CurationWorker(self.memory_root).wake(
+                    sync_succeeded=response.get("sync", {}).get("status") == "pushed",
+                )
             except (OSError, ValueError, RuntimeError) as exc:
                 response["worker"] = {"status": "error", "error": str(exc)}
-        return self._response(response)
+        return response if background else self._response(response)
 
     def withdraw(self, candidate_id: str) -> dict[str, Any]:
         status = self.coordinator.withdraw(candidate_id)
@@ -303,7 +309,8 @@ class LearningService:
     def notices(self) -> list[dict[str, Any]]:
         """Read local readiness and shared claims without model, sync, or writes."""
         result = []
-        shared = {claim.domain: claim for claim in learning_claims(self.memory_root)}
+        state = read_learning_state(self.memory_root)
+        shared = state.claims
         holder = self.coordinator.holder_id
         active_parent = self._active("all")
         if (
@@ -316,7 +323,7 @@ class LearningService:
         for domain in (domain,):
             claim = shared.get(domain)
             active = self._active(domain)
-            pending = list_learning_candidates(self.memory_root, domain=domain)
+            pending = state.pending(domain)
             if active is not None and claim != self._claim(active) and not self._is_finalized(active):
                 active = None
             if claim is not None and (active is None or active["task_id"] != claim.task_id):
@@ -359,7 +366,7 @@ class LearningService:
             else:
                 batch = select_curation_batch(
                     pending, self.coordinator.batch_config,
-                    admitted_candidate_ids=learning_batch_candidate_ids(self.memory_root, domain),
+                    admitted_candidate_ids=state.batches.get(domain, ()),
                 )
                 result.append({
                     "domain": domain, "ready": bool(batch.candidates), "mode": "update", "scope": "",

@@ -58,10 +58,11 @@ class McpBackend(Protocol):
     def actionable_warning(self) -> str | None: ...
 
 
-@dataclass(frozen=True)
+@dataclass
 class DefaultMcpBackend:
     memory_root: Path
     codex_runner: CodexSdkRunner = field(default_factory=CodexSdkRunner)
+    _last_warning: str | None = field(default=None, init=False)
 
     def retrieve(self, session_id: str, need: str) -> str:
         return self._retrieve(session_id, need)
@@ -107,13 +108,9 @@ class DefaultMcpBackend:
         from .learning_service import LearningService
 
         result = LearningService(self.memory_root).submit(
-            session_id, evidence, request_id, executor="configured",
+            session_id, evidence, request_id, executor="configured", background=True,
         )
         warnings = []
-        sync = result["sync"]
-        if sync["status"] not in {"pushed", "disabled"}:
-            detail = _brief_detail(sync.get("error") or sync.get("message") or sync["status"])
-            warnings.append(f"Synchronization did not finish: {detail}. Inspect `rightmemory status`.")
         worker = result["worker"]
         if worker["status"] not in {"started", "running"}:
             detail = _brief_detail(worker.get("error") or worker.get("reason") or worker["status"])
@@ -121,9 +118,6 @@ class DefaultMcpBackend:
                 f"The curation worker did not start: {detail}. "
                 f"Inspect {_worker_status_command(self.memory_root)}."
             )
-        curation = result.get("curation")
-        if isinstance(curation, dict) and curation.get("error"):
-            warnings.append(f"Curation status could not be inspected: {_brief_detail(curation['error'])}.")
         if result["status"] == "withdrawn":
             receipt = "This submission was previously withdrawn; this retry did not queue it."
         elif warnings:
@@ -133,7 +127,11 @@ class DefaultMcpBackend:
         return " ".join([receipt, *warnings, "Do not resubmit the evidence."])
 
     def actionable_warning(self) -> str | None:
-        return _actionable_curation_warning(self.memory_root)
+        warning = _actionable_curation_warning(self.memory_root)
+        if warning == self._last_warning:
+            return None
+        self._last_warning = warning
+        return warning
 
     def close(self) -> None:
         self.codex_runner.close()
@@ -254,19 +252,29 @@ def _actionable_curation_warning(memory_root: Path) -> str | None:
     try:
         worker = CurationWorker(memory_root)
         state = worker.status()
-        if state.get("error"):
-            return (
+        warnings = []
+        sync = state.get("sync_failure")
+        if sync and (sync["status"] != "offline" or sync["attempts"] > 1):
+            warnings.append(
+                "RightMemory submission sync is pending. Other devices may be out of date. "
+                f"{_brief_detail(sync['error'])}. Inspect `rightmemory status`."
+            )
+        failures = dict(state.get("failures", {}))
+        if state.get("maintenance_failure"):
+            failures["maintenance"] = state["maintenance_failure"]
+        if state.get("error") and (not failures or any(f["attempts"] > 1 for f in failures.values())):
+            warnings.append(
                 f"RightMemory curation reported a failure: {_brief_detail(state['error'])}. "
                 f"Inspect {_worker_status_command(memory_root)}."
             )
         if state.get("maintenance_review") and (reason := worker.take_review_notice()):
-            return (
+            warnings.append(
                 f"RightMemory maintenance is due ({reason}). Ask whether the user wants to review "
                 "the proposed cleanup with maintain-rightmemory-system. Wait for approval before edits."
             )
+        return " ".join(warnings) or None
     except (OSError, ValueError, RuntimeError) as exc:
         return f"RightMemory could not inspect curation state: {_error_detail(exc)}"
-    return None
 
 
 def _worker_status_command(memory_root: Path) -> str:

@@ -60,7 +60,11 @@ Tool and parameter descriptions carry the ordinary-agent contract. An internal M
 
 Capture favors useful evidence before demanding a settled general rule. Preserve scope and uncertainty, and capture distinct later occurrences when they add evidence. Pending candidates participate in relevant retrieval. At parent publication, the program records processing for all three domains and removes the fully processed raw sources. Useful cases or experiences remain where the curators retained them.
 
-Configured submission wakes the curation worker. Successful ordinary submission returns empty success without candidate identifiers or routine curation state. Retrieval returns relevant context and actionable warnings, without routine curation notices. Failures and partial success that require attention remain visible. Acceptance of a submission confirms capture; publication can be inspected through the CLI.
+Ordinary `rightmemory_submit` returns empty success once the evidence is committed locally and the configured worker has been signaled. Pending evidence is available to relevant local retrieval immediately. When sync is enabled, the worker pushes the commit even if the batch is still waiting for more evidence. Other devices see the evidence after sync. The parent publishes reviewed changes later.
+
+If the reply is lost, retry with the same session, request ID and exact evidence. A warning that the worker could not start means the evidence is already saved. Submitting or retrieving can wake a stopped worker with unfinished work. Opening the MCP connection alone leaves it idle.
+
+If a push fails, the next worker wake or regular sync can deliver the commit. A blocked push or repeated failure prompts a warning on a later submission or retrieval. The server suppresses unchanged background warnings. Use `rightmemory status` to inspect failures and curation retry times.
 
 Retrieval can also wake the worker after a restart or when configured
 maintenance needs a fresh check. In review mode, a later retrieval offers

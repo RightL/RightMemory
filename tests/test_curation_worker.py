@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 from rightmemory.config import load_curation_maintenance_config
 from rightmemory.curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE, maintenance_status
 from rightmemory.curation_worker import CurationWorker, default_executor, wake_configured_curation
+from rightmemory.sync import SyncManager, SyncResult
 
 
 class FakeService:
@@ -191,6 +192,63 @@ class CurationWorkerTests(unittest.TestCase):
             self.assertEqual(clock[0], deadline)
         service.run.assert_called_once_with("all", mode="update", scope="")
         self.assertTrue(self.worker.status()["error"])
+
+    def test_confirmed_sync_releases_offline_delays_only(self):
+        from rightmemory.learning_coordinator import LearningUnavailable
+
+        for task, offline in ((None, True), ("prepared", True), ("model", False)):
+            with self.subTest(task=task):
+                service = FakeService()
+                service.task_id = task
+                service.pending = {"all": 1}
+                service.error = LearningUnavailable(
+                    "offline", details={"sync": {"status": "offline"}},
+                ) if offline else RuntimeError("model unavailable")
+                with self.retry_clock(stop_after=2) as clock:
+                    self.worker.run(service)
+                    deadline = clock[0] + timedelta(days=1)
+                with patch.object(CurationWorker, "_start"), patch(
+                    "rightmemory.learning_service.LearningService", return_value=service,
+                ):
+                    self.worker.wake()
+                    self.assertEqual(self.worker.status()["failures"]["all"]["next_retry_at"], deadline.isoformat())
+                    wake_configured_curation(self.root)
+                service.error = None
+                with self.retry_clock() as clock:
+                    start = clock[0]
+                    self.worker.run(service)
+                    self.assertEqual(clock[0], start if offline else deadline)
+                self.assertEqual(service.calls, ["all"] * 3)
+
+    def test_stop_while_launcher_hands_off_to_python_child(self):
+        registration = {"pid": os.getpid() + 1, "identity": "launcher"}
+        self.worker._write({**registration, "stop": registration})
+        service = FakeService()
+        self.assertEqual(self.worker.run(service), 0)
+        self.assertFalse(service.calls)
+        self.assertNotIn("pid", self.worker._read())
+        self.assertNotIn("stop", self.worker._read())
+
+    def test_busy_sync_and_new_wake_during_push_are_rechecked_before_exit(self):
+        (self.root / "rightmemory.toml").write_text("[sync]\nenabled = true\n")
+        service = FakeService()
+        service.pending = {}
+        calls = []
+
+        def sync():
+            calls.append(clock[0])
+            if len(calls) == 1:
+                return SyncResult("busy", "")
+            if len(calls) == 2:
+                self.worker.wake()
+            return SyncResult("pushed", "")
+
+        with patch.object(SyncManager, "push_submissions", side_effect=sync), self.retry_clock() as clock:
+            self.worker.run(service)
+        self.assertEqual(len(calls), 3)
+        self.assertGreater(calls[1], calls[0])
+        self.assertIsNone(self.worker.status()["sync_failure"])
+        self.assertFalse(service.calls)
 
     def test_native_tasks_are_never_run_by_configured_worker(self):
         service = FakeService()
@@ -533,7 +591,7 @@ class CurationWorkerTests(unittest.TestCase):
         service.notices.return_value = [{"domain": "all", "task_id": "t", "ready": True}]
         with patch("rightmemory.learning_service.LearningService", return_value=service), patch.object(CurationWorker, "wake") as wake:
             wake_configured_curation(self.root)
-            wake.assert_called_once_with()
+            wake.assert_called_once_with(sync_succeeded=True)
 
     @unittest.skipIf(os.name == "nt", "POSIX subprocess lock boundary")
     def test_stop_waits_for_the_inflight_batch_and_prevents_the_next(self):

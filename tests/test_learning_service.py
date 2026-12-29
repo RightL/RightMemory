@@ -65,8 +65,8 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertNotEqual(expanded["all"], initial["all"])
 
         with patch(
-            "rightmemory.learning_service.list_learning_candidates",
-            side_effect=lambda *args, **kwargs: tuple(reversed(list_learning_candidates(*args, **kwargs))),
+            "rightmemory.learning.LearningState.pending",
+            return_value=tuple(reversed(list_learning_candidates(self.root))),
         ):
             self.assertEqual(identities(), expanded)
         self.assertEqual(
@@ -1214,6 +1214,39 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertTrue(configured["saved"])
         self.assertEqual(configured["worker"]["status"], "error")
         self.assertEqual(len(list_learning_candidates(self.root)), 2)
+
+    def test_failed_push_does_not_block_an_earlier_publications_pending_effects(self):
+        from rightmemory.sync import SyncManager, SyncResult
+
+        self._submit()
+        task = self.service.begin(_executor="configured")
+        self._finish_children(task)
+        text = (Path(task["worktree"]) / "MEMORY.md").read_text(encoding="utf-8")
+        self._commit(task, "MEMORY.md", text + "- `retained` durable result → []\n")
+        with self._configured_executor(lambda *_: "Reviewed"), patch(
+            "rightmemory.automatic_effects.publish_file_view_outbox", side_effect=OSError("hub offline"),
+        ):
+            self.service.run()
+        self._use_default_batch_policy()
+        later = self._submit("Another measurement", "later")
+        self.assertEqual(self.service.notices()[0]["status"], "effects_pending")
+        worker = CurationWorker(self.root)
+
+        def stop_at_deadline(deadline, observed_wake):
+            state = worker._read()
+            state["stop"] = {"pid": state["pid"]}
+            worker._write(state)
+
+        with (
+            patch("rightmemory.automatic_effects.publish_file_view_outbox", return_value=[]) as publish,
+            patch.object(SyncManager, "push_submissions", return_value=SyncResult("offline", "offline")),
+            patch.object(worker, "_wait_for_work", side_effect=stop_at_deadline),
+        ):
+            worker.run(self.service)
+        publish.assert_called_once()
+        self.assertEqual(worker.status()["sync_failure"]["status"], "offline")
+        self.assertEqual(self.service.notices()[0]["status"], "waiting")
+        self.assertEqual([item.candidate_id for item in list_learning_candidates(self.root)], [later])
 
     def test_pending_effects_remain_visible_and_recover_before_new_candidates(self):
         from rightmemory.install_core import InstallError, Installer

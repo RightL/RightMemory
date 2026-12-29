@@ -7,13 +7,16 @@ import re
 import stat
 import uuid
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from .git_storage import (
-    git as _git, git_blobs, git_result as _git_result, require_repository_root as _require_repository_root,
+    git as _git, git_blobs, git_result as _git_result, prepare_file_addition,
+    require_repository_root as _require_repository_root,
 )
 from .session import MemoryWriteLock, _ensure_runtime_gitignore, _fsync_directory
 
@@ -78,7 +81,7 @@ class _Receipt:
 
 
 @dataclass
-class _LearningState:
+class LearningState:
     candidates: dict[str, LearningCandidate]
     receipts: dict[str, dict[str, _Receipt]]
     withdrawn: dict[str, _Receipt]
@@ -87,6 +90,16 @@ class _LearningState:
     candidate_files: list[Path]
     curated_files: list[Path]
     errors: list[str]
+
+    def pending(self, domain: str | None = None) -> tuple[LearningCandidate, ...]:
+        if domain is not None:
+            curation_domains(domain)
+        return tuple(
+            item for item in sorted(self.candidates.values(), key=lambda c: (c.submitted_at, c.candidate_id))
+            if item.candidate_id not in self.withdrawn
+            and not _fully_processed(self, _Receipt.from_candidate(item))
+            and (domain is None or not _processed_for(self, domain, item.candidate_id))
+        )
 
 
 def submit_learning(
@@ -118,79 +131,57 @@ def submit_learning(
     _ensure_runtime_gitignore(root / ".runtime")
 
     with MemoryWriteLock(root):
-        state = _require_state(root)
+        start_head = _git(root, "rev-parse", "HEAD")
+        state = read_learning_state(root)
         _require_clean_identity(root, candidate_id)
         existing = _existing_submission(state, expected)
         if existing is not None:
             return existing
-        start_head = _git(root, "rev-parse", "HEAD")
-        identifier = uuid.uuid4().hex
-        branch = f"rightmemory-learning-{identifier}"
-        worktree = root / ".runtime" / "worktrees" / f"learning-{identifier}"
-        relative_worktree = worktree.relative_to(root).as_posix()
-        if _git_result(root, "check-ignore", "-q", relative_worktree).returncode != 0:
-            raise RuntimeError(f"runtime worktree path is not ignored by git: {relative_worktree}")
-        try:
-            _git(root, "worktree", "add", "-b", branch, str(worktree), start_head)
-            _require_state(worktree)
-            candidate = LearningCandidate(
-                candidate_id,
-                session_id,
-                request_id,
-                datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-                evidence,
-            )
-            relative = _candidate_path(candidate_id)
-            _write_json(worktree, relative, _candidate_data(candidate))
-            _git(worktree, "add", "-f", "--", relative)
-            _git(worktree, "commit", "-m", "learning: capture evidence")
-            captured = _require_state(worktree)
-            changed = _git(worktree, "diff", "--name-only", "-z", start_head, "HEAD")
-            if (
-                set(changed.split("\0")) - {""} != {relative}
-                or captured.candidates.get(candidate_id) != candidate
-                or _git(worktree, "status", "--porcelain")
-            ):
-                raise RuntimeError("learning capture changed state outside its submitted evidence")
-            _require_state(root)
-            _require_clean_identity(root, candidate_id)
-            if _git(root, "rev-parse", "HEAD") != start_head:
-                raise RuntimeError("main HEAD changed during learning capture")
-            _git(
-                root,
-                "merge",
-                "--ff-only",
-                "--no-overwrite-ignore",
-                _git(worktree, "rev-parse", "HEAD"),
-            )
-            return LearningSubmission(candidate_id, True, LEARNING_DOMAINS, "pending")
-        finally:
-            _git_result(root, "worktree", "remove", "--force", str(worktree))
-            _git_result(root, "branch", "-D", branch)
+        candidate = LearningCandidate(
+            candidate_id, session_id, request_id,
+            datetime.now(UTC).isoformat().replace("+00:00", "Z"), evidence,
+        )
+        commit = prepare_file_addition(
+            root, start_head, _candidate_path(candidate_id),
+            _render_json(_candidate_data(candidate)), "learning: capture evidence",
+        )
+        # A fresh identity cannot change existing receipts, batches or claims.
+        # Local edits can mask an invalid committed base, so check it separately
+        # only when the validated learning files differ from that base.
+        changed = _git(root, "diff", "--name-only", "-z", start_head, "--", LEARNING_DIRECTORY)
+        if changed or _git(root, "ls-files", "--others", "-z", "--", LEARNING_DIRECTORY):
+            _validate_committed_learning(root, start_head)
+            read_learning_state(root)
+        _require_clean_identity(root, candidate_id)
+        if _git(root, "rev-parse", "HEAD") != start_head:
+            raise RuntimeError("main HEAD changed during learning capture")
+        _git(root, "merge", "--ff-only", "--no-overwrite-ignore", commit)
+        return LearningSubmission(candidate_id, True, LEARNING_DOMAINS, "pending")
+
+
+def _validate_committed_learning(root: Path, commit: str) -> None:
+    worktree = root / ".runtime" / "worktrees" / f"learning-{uuid.uuid4().hex}"
+    relative = worktree.relative_to(root).as_posix()
+    if _git_result(root, "check-ignore", "-q", relative).returncode != 0:
+        raise RuntimeError(f"runtime worktree path is not ignored by git: {relative}")
+    try:
+        _git(root, "worktree", "add", "--detach", str(worktree), commit)
+        read_learning_state(worktree)
+    finally:
+        _git_result(root, "worktree", "remove", "--force", str(worktree))
 
 
 def list_learning_candidates(
     root: Path, *, domain: str | None = None
 ) -> tuple[LearningCandidate, ...]:
-    if domain is not None:
-        curation_domains(domain)
-    state = _require_state(Path(root))
-    return tuple(
-        candidate
-        for candidate in sorted(
-            state.candidates.values(), key=lambda item: (item.submitted_at, item.candidate_id)
-        )
-        if candidate.candidate_id not in state.withdrawn
-        and not _fully_processed(state, _Receipt.from_candidate(candidate))
-        and (domain is None or not _processed_for(state, domain, candidate.candidate_id))
-    )
+    return read_learning_state(Path(root)).pending(domain)
 
 
 def processed_learning_candidates(
     root: Path, claim: LearningClaim, *, max_age_days: int, limit: int,
 ) -> list[LearningCandidate]:
     """Recover completed evidence from this update's ancestry, newest submission first."""
-    state = _require_state(root)
+    state = read_learning_state(root)
     if claim.mode != "update" or claim != state.claims.get(claim.domain):
         raise ValueError("history requires the current update claim")
     receipts = frozenset(
@@ -250,7 +241,7 @@ def record_learning_processed(
     """
     _require_domain(domain)
     root = Path(root)
-    state = _require_state(root)
+    state = read_learning_state(root)
     identifiers = _candidate_ids(candidate_ids)
     if any(domain in curation_domains(active.domain) and set(identifiers).intersection(active.candidate_ids)
            for active in state.claims.values()):
@@ -283,7 +274,7 @@ def validate_learning_candidate_deletion(
     original = _parse_candidate(_parse_json(original_text))
     if original.candidate_id != PurePosixPath(relative_path).stem:
         raise ValueError("learning candidate filename does not match its identity")
-    state = _require_state(Path(root))
+    state = read_learning_state(Path(root))
     identity = _Receipt.from_candidate(original)
     if not _fully_processed(state, identity) and state.withdrawn.get(original.candidate_id) != identity:
         raise ValueError(f"learning candidate is neither processed by all domains nor withdrawn: {original.candidate_id}")
@@ -292,7 +283,7 @@ def validate_learning_candidate_deletion(
 def retire_processed_learning(root: Path) -> tuple[Path, ...]:
     """Normalize active evidence after completion or sync; keep identity receipts."""
     root = Path(root)
-    state = _require_state(root)
+    state = read_learning_state(root)
     paths: list[Path] = []
     for candidate_id, candidate in sorted(state.candidates.items()):
         if _fully_processed(state, _Receipt.from_candidate(candidate)) or candidate_id in state.withdrawn:
@@ -310,7 +301,7 @@ def withdraw_learning_candidate(root: Path, candidate_id: str) -> tuple[Path, ..
     """Exclude unclaimed or previously processed evidence from future curation."""
     _require_candidate_id(candidate_id)
     root = Path(root)
-    state = _require_state(root)
+    state = read_learning_state(root)
     if any(candidate_id in claim.candidate_ids for claim in state.claims.values()):
         raise ValueError("learning candidate belongs to an active curator task")
     if candidate_id in state.withdrawn:
@@ -328,12 +319,12 @@ def withdraw_learning_candidate(root: Path, candidate_id: str) -> tuple[Path, ..
 
 
 def learning_claims(root: Path) -> tuple[LearningClaim, ...]:
-    return tuple(_require_state(Path(root)).claims.values())
+    return tuple(read_learning_state(Path(root)).claims.values())
 
 
 def learning_batch_candidate_ids(root: Path, domain: str) -> tuple[str, ...]:
     curation_domains(domain)
-    return _require_state(Path(root)).batches.get(domain, ())
+    return read_learning_state(Path(root)).batches.get(domain, ())
 
 
 def write_learning_batch(root: Path, domain: str, candidate_ids: Iterable[str]) -> Path:
@@ -343,7 +334,7 @@ def write_learning_batch(root: Path, domain: str, candidate_ids: Iterable[str]) 
     identifiers = _candidate_ids(candidate_ids)
     if not identifiers:
         raise ValueError("learning batch must admit candidate evidence")
-    state = _require_state(root)
+    state = read_learning_state(root)
     existing = state.batches.get(domain)
     if existing is not None and existing != identifiers and any(
         not _processed_for(state, domain, item) and item not in state.withdrawn for item in existing
@@ -360,7 +351,7 @@ def write_learning_batch(root: Path, domain: str, candidate_ids: Iterable[str]) 
 def write_learning_claim(root: Path, claim: LearningClaim) -> Path:
     root = Path(root)
     claim = parse_learning_claim(vars(claim))
-    state = _require_state(root)
+    state = read_learning_state(root)
     existing = state.claims.get(claim.domain)
     if existing is not None and existing != claim:
         raise ValueError("learning domain already has an active claim")
@@ -378,7 +369,7 @@ def write_learning_claim(root: Path, claim: LearningClaim) -> Path:
 
 def remove_learning_claim(root: Path, claim: LearningClaim) -> Path:
     root = Path(root)
-    state = _require_state(root)
+    state = read_learning_state(root)
     if state.claims.get(claim.domain) != claim:
         raise ValueError("learning claim is no longer current")
     path = root / _claim_path(claim.domain)
@@ -398,18 +389,19 @@ def learning_candidate_files(root: Path) -> tuple[Path, ...]:
 
 def learning_curated_files(root: Path) -> tuple[Path, ...]:
     """Return curated Markdown and skill assets, excluding sources and receipts."""
-    return tuple(sorted(_require_state(Path(root)).curated_files))
+    return tuple(sorted(read_learning_state(Path(root)).curated_files))
 
 
 def learning_readable_files(root: Path) -> tuple[Path, ...]:
-    state = _require_state(Path(root))
-    return tuple(sorted([*learning_candidate_files(root), *state.curated_files]))
+    state = read_learning_state(Path(root))
+    candidates = [Path(root) / _candidate_path(item.candidate_id) for item in state.pending()]
+    return tuple(sorted([*candidates, *state.curated_files]))
 
 
 def learning_files(root: Path) -> tuple[Path, ...]:
     """Return every validated regular learning file, including internal state."""
     root = Path(root)
-    state = _require_state(root)
+    state = read_learning_state(root)
     receipts = [
         root / _receipt_path(domain, candidate_id)
         for domain in LEARNING_DOMAINS
@@ -505,16 +497,35 @@ def learning_write_path(domain: str, relative_path: str) -> bool:
     )
 
 
-def _read_state(root: Path) -> _LearningState:
-    state = _LearningState({}, {domain: {} for domain in LEARNING_DOMAINS}, {}, {}, {}, [], [], [])
+def _read_processed_receipt(path: Path) -> _Receipt | str:
+    try:
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise ValueError("must not be a symbolic link")
+        if not stat.S_ISREG(mode):
+            raise ValueError("must be a regular file")
+        receipt = _parse_receipt(_parse_json(path.read_text(encoding="utf-8")))
+        if receipt.candidate_id != path.stem:
+            raise ValueError("filename does not match receipt identity")
+        return receipt
+    except (OSError, UnicodeError, ValueError) as exc:
+        return str(exc)
+
+
+def _read_state(root: Path) -> LearningState:
+    state = LearningState({}, {domain: {} for domain in LEARNING_DOMAINS}, {}, {}, {}, [], [], [])
     learning_root = root / LEARNING_DIRECTORY
     if not learning_root.exists() and not learning_root.is_symlink():
         return state
     skill_directories: set[str] = set()
+    receipt_files: list[Path] = []
 
     def visit(path: Path) -> None:
         relative = path.relative_to(root).as_posix()
         parts = _path_parts(relative)
+        if parts and _is_receipt_path(parts):
+            receipt_files.append(path)
+            return
         try:
             mode = path.lstat().st_mode
             if stat.S_ISLNK(mode):
@@ -537,11 +548,6 @@ def _read_state(root: Path) -> _LearningState:
                     raise ValueError("filename does not match candidate identity")
                 state.candidates[candidate.candidate_id] = candidate
                 state.candidate_files.append(path)
-            elif _is_receipt_path(parts):
-                receipt = _parse_receipt(_parse_json(path.read_text(encoding="utf-8")))
-                if receipt.candidate_id != path.stem:
-                    raise ValueError("filename does not match receipt identity")
-                state.receipts[parts[2]][receipt.candidate_id] = receipt
             elif _is_withdrawn_path(parts):
                 receipt = _parse_receipt(_parse_json(path.read_text(encoding="utf-8")))
                 if receipt.candidate_id != path.stem:
@@ -575,6 +581,16 @@ def _read_state(root: Path) -> _LearningState:
             state.errors.append(f"{relative}: {exc}")
 
     visit(learning_root)
+    # Overlap cold Windows file opens. Only the caller updates the state,
+    # in traversal order, before the same cross-file checks on every platform.
+    parallel = os.name == "nt" and len(receipt_files) >= 64
+    with ThreadPoolExecutor(max_workers=12) if parallel else nullcontext() as pool:
+        read = pool.map if pool else map
+        for path, receipt in zip(receipt_files, read(_read_processed_receipt, receipt_files), strict=True):
+            if isinstance(receipt, str):
+                state.errors.append(f"{path.relative_to(root).as_posix()}: {receipt}")
+            else:
+                state.receipts[path.parent.name][receipt.candidate_id] = receipt
     for slug in sorted(skill_directories):
         path = root / LEARNING_DIRECTORY / "skills" / slug / "SKILL.md"
         if path not in state.curated_files:
@@ -645,7 +661,7 @@ def parse_learning_claim(data: object) -> LearningClaim:
     return LearningClaim(domain, data["holder"], data["token"], task_id, base, ids, tuple(hashes), mode, data["scope"])
 
 
-def _require_state(root: Path) -> _LearningState:
+def read_learning_state(root: Path) -> LearningState:
     state = _read_state(root)
     if state.errors:
         raise ValueError("invalid learning store:\n- " + "\n- ".join(state.errors))
@@ -734,7 +750,7 @@ def curation_domains(scope: str) -> tuple[str, ...]:
     return LEARNING_DOMAINS if scope == "all" else (scope,)
 
 
-def _processed_for(state: _LearningState, domain: str, candidate_id: str) -> bool:
+def _processed_for(state: LearningState, domain: str, candidate_id: str) -> bool:
     return all(candidate_id in state.receipts[item] for item in curation_domains(domain))
 
 
@@ -772,11 +788,11 @@ def _batch_path(domain: str) -> str:
     return f"learning/batches/{domain}.json"
 
 
-def _fully_processed(state: _LearningState, receipt: _Receipt) -> bool:
+def _fully_processed(state: LearningState, receipt: _Receipt) -> bool:
     return all(state.receipts[domain].get(receipt.candidate_id) == receipt for domain in LEARNING_DOMAINS)
 
 
-def _existing_submission(state: _LearningState, expected: _Receipt) -> LearningSubmission | None:
+def _existing_submission(state: LearningState, expected: _Receipt) -> LearningSubmission | None:
     candidate_id = expected.candidate_id
     candidate = state.candidates.get(candidate_id)
     actual = (
@@ -808,7 +824,7 @@ def _require_clean_identity(root: Path, candidate_id: str) -> None:
         _withdrawn_path(candidate_id),
         *(_receipt_path(domain, candidate_id) for domain in LEARNING_DOMAINS),
     ]
-    changed = _git(root, "diff", "--name-only", "-z", "HEAD", "--", *paths)
+    changed = _git(root, "status", "--porcelain", "-z", "--untracked-files=no", "--", *paths)
     untracked = _git(root, "ls-files", "--others", "-z", "--", *paths)
     if changed or untracked:
         raise RuntimeError(f"learning submission has uncommitted changes: {candidate_id}")
