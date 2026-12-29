@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from rightmemory.curation_worker import CurationWorker, default_executor, wake_configured_curation
+from rightmemory.sync import SyncManager, SyncResult
 
 
 class FakeService:
@@ -79,6 +80,50 @@ class CurationWorkerTests(unittest.TestCase):
         state = json.loads((self.worker.root / "state.json").read_text())
         self.assertEqual(state["failures"], {})
         self.assertNotIn("pid", state)
+
+    def test_sync_retries_survive_restart_and_clear_on_success(self):
+        (self.root / "rightmemory.toml").write_text("[sync]\nenabled = true\n")
+        service = FakeService()
+        service.pending = {}
+        with patch.object(SyncManager, "push", side_effect=[
+            SyncResult("offline", "offline"), SyncResult("offline", "offline"),
+        ]) as push, self.retry_clock(stop_after=2) as clock:
+            start = clock[0]
+            self.worker.run(service)
+            self.assertEqual(push.call_count, 2)
+            failure = self.worker.status()["sync_failure"]
+            self.assertEqual(failure["attempts"], 2)
+            self.assertEqual(failure["next_retry_at"], (start + timedelta(minutes=3)).isoformat())
+        self.worker = CurationWorker(self.root)
+        with patch.object(SyncManager, "push", return_value=SyncResult("pushed", "")) as push, \
+                self.retry_clock() as clock:
+            self.worker.run(service)
+            self.assertEqual(clock[0].isoformat(), failure["next_retry_at"])
+            push.assert_called_once()
+        self.assertIsNone(self.worker.status()["sync_failure"])
+        self.assertFalse(service.calls)
+
+    def test_busy_sync_and_new_wake_during_push_are_rechecked_before_exit(self):
+        (self.root / "rightmemory.toml").write_text("[sync]\nenabled = true\n")
+        service = FakeService()
+        service.pending = {}
+        calls = []
+
+        def sync(*, defer):
+            self.assertFalse(defer)
+            calls.append(clock[0])
+            if len(calls) == 1:
+                return SyncResult("busy", "")
+            if len(calls) == 2:
+                self.worker.wake()
+            return SyncResult("pushed", "")
+
+        with patch.object(SyncManager, "push_submissions", side_effect=sync), self.retry_clock() as clock:
+            self.worker.run(service)
+        self.assertEqual(len(calls), 3)
+        self.assertGreater(calls[1], calls[0])
+        self.assertIsNone(self.worker.status()["sync_failure"])
+        self.assertFalse(service.calls)
 
     def test_native_tasks_are_never_run_by_configured_worker(self):
         service = FakeService()

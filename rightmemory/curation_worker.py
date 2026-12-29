@@ -58,6 +58,7 @@ class CurationWorker:
         return {
             "live": self._live(state), "pid": state.get("pid"),
             "error": state.get("error"), "failures": state.get("failures", {}),
+            "sync_failure": state.get("sync_failure"),
             "next_ready_at": state.get("next_ready_at"),
             "log_path": str(self.root / "worker.log"),
         }
@@ -66,6 +67,19 @@ class CurationWorker:
         failures = self._read().get("failures", {})
         return any(self._next_attempt_at(item, failures.get(item["domain"])) is not None
                    for item in notices)
+
+    def recover(self, *, startup: bool = False) -> None:
+        """A process may have exited after the local commit but before wake()."""
+        if default_executor(self.memory_root) != "configured":
+            return
+        state = self._read()
+        if not startup and self._live(state):
+            return
+        if (state.get("pid") or state.get("sync_failure") or state.get("failures")
+                or any((self.memory_root / "learning" / "candidates").glob("*.json"))
+                or any((self.memory_root / "learning" / "claims").glob("*.json"))
+                or any((self.memory_root / ".runtime" / "operations" / "outstanding").glob("*.json"))):
+            self.wake()
 
     @staticmethod
     def _failure_matches(failure: dict | None, notice: dict) -> bool:
@@ -95,6 +109,7 @@ class CurationWorker:
             if retry_failed:
                 state["failures"] = {}
                 state["error"] = None
+                state.pop("sync_failure", None)
             state["wake"] = state.get("wake", 0) + 1
             self._write(state)
             if self._live(state):
@@ -142,6 +157,44 @@ class CurationWorker:
             stopped = self.stop(timeout_seconds=timeout_seconds)
             yield stopped
 
+    def _sync_submissions(self, previous: dict | None) -> datetime | None:
+        """Check for work on every wake, even while a batch is waiting or in retry."""
+        from .config import load_sync_config
+        from .sync import SyncManager, SyncResult
+
+        retry = datetime.fromisoformat(previous["next_retry_at"]) if previous else None
+        try:
+            # Another sync may already have delivered the commit during the delay.
+            result = SyncManager(load_sync_config(self.memory_root)).push_submissions(
+                defer=retry is not None and retry > datetime.now(UTC),
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            result = SyncResult("error", f"{type(exc).__name__}: {exc}")
+        done = result.status in {"disabled", "pushed", "fresh"}
+        if done and not previous:
+            return None
+        with self._locked("control.lock"):
+            state = self._read()
+            if done:
+                state.pop("sync_failure", None)
+                deadline = None
+            elif result.status == "deferred":
+                deadline = retry
+            elif result.status == "busy":
+                deadline = datetime.now(UTC) + timedelta(seconds=5)
+            else:
+                attempts = (previous or {}).get("attempts", 0) + 1
+                delay = min(60, 2 ** min(attempts - 1, 6))
+                deadline = datetime.now(UTC) + timedelta(minutes=delay)
+                state["sync_failure"] = {
+                    "status": result.status, "attempts": attempts, "error": result.message,
+                    "next_retry_at": deadline.isoformat(),
+                }
+                print(f"submission sync: {result.message}", flush=True)
+            state["next_ready_at"] = deadline.isoformat() if deadline else None
+            self._write(state)
+            return deadline
+
     def run(self, service=None) -> int:
         if service is None:
             from .learning_service import LearningService
@@ -162,6 +215,10 @@ class CurationWorker:
                         observed_wake = state.get("wake", 0)
                         if self._stop_requested(state):
                             return 0
+                    retry = self._sync_submissions(state.get("sync_failure"))
+                    if retry is not None:
+                        self._wait_for_work(retry, observed_wake)
+                        continue
                     progressed = False
                     unavailable = set()
                     notices = service.notices()
@@ -252,6 +309,12 @@ class CurationWorker:
                     if deadline is not None:
                         if deadline > datetime.now(UTC):
                             self._wait_for_work(deadline, observed_wake)
+            except Exception as exc:
+                with self._locked("control.lock"):
+                    state = self._read()
+                    state["error"] = f"{type(exc).__name__}: {exc}"
+                    self._write(state)
+                raise
             finally:
                 with self._locked("control.lock"):
                     state = self._read()
@@ -332,6 +395,13 @@ class CurationWorker:
             for domain, value in failures.items()
         ):
             raise ValueError("invalid curation worker retry state")
+        if "sync_failure" in state:
+            sync = state["sync_failure"]
+            if (not isinstance(sync, dict) or type(sync.get("attempts")) is not int or sync["attempts"] < 1
+                    or not isinstance(sync.get("status"), str) or not isinstance(sync.get("error"), str)
+                    or not isinstance(sync.get("next_retry_at"), str)):
+                raise ValueError("invalid submission sync retry state")
+            failures = {**failures, "sync": sync}
         for failure in failures.values():
             retry_at = failure.get("next_retry_at")
             if retry_at is not None:

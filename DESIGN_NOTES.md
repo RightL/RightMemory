@@ -96,6 +96,14 @@ proceeds without waiting for another batch to accumulate.
 
 ## Native and Configured Execution
 
+Ordinary MCP confirms capture at the local Git commit. A temporary Git index
+isolates the single new evidence file from staged edits without checking out
+the entire repository. When local learning files differ from the base, a
+separate checkout verifies that local edits have not hidden an invalid base.
+Retrieval, retries and recovery all use the same committed identity. The worker
+can find unpushed submissions in Git even after a crash between commit and wake,
+so no second copy of the evidence or separate queue is needed.
+
 The shared service prepares isolated worktrees and publishes validated results for
 both executors. Configured submission wakes a single background worker. Native
 execution returns readiness to the main assistant, which delegates one parent to the

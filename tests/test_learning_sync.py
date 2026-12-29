@@ -4,6 +4,7 @@ import os
 from unittest.mock import patch
 
 from rightmemory.config import SyncConfig
+from rightmemory.curation_worker import CurationWorker
 from rightmemory.learning import (
     LEARNING_DOMAINS,
     learning_batch_candidate_ids,
@@ -13,12 +14,46 @@ from rightmemory.learning import (
     record_learning_processed,
     submit_learning,
 )
-from rightmemory.sync import SyncManager, _is_sync_path
+from rightmemory.sync import SyncManager, SyncResult, _is_sync_path
 from rightmemory.semantic_operation import SemanticOperationStore
 from tests.sync_test_base import SyncTestBase
 
 
 class LearningSyncTests(SyncTestBase):
+    def test_other_push_clears_worker_warning_before_retry_deadline(self):
+        (self.device / "rightmemory.toml").write_text("[sync]\nenabled = true\n")
+        submit_learning(self.device, "lab", "Measure the empty tray.")
+        worker = CurationWorker(self.device)
+        with patch.object(SyncManager, "push", return_value=SyncResult("offline", "offline")):
+            deadline = worker._sync_submissions(None)
+        failure = worker.status()["sync_failure"]
+        self.assertIsNotNone(failure)
+        self.assertEqual(worker._sync_submissions(failure), deadline)
+        self.assertEqual(self._manager().push().status, "pushed")
+        with patch.object(SyncManager, "push", side_effect=AssertionError("already pushed")):
+            self.assertIsNone(worker._sync_submissions(failure))
+        self.assertIsNone(worker.status()["sync_failure"])
+
+    def test_recover_commit_before_wake_and_push_before_batch_is_ready(self):
+        (self.device / "rightmemory.toml").write_text("[sync]\nenabled = true\n")
+        item = submit_learning(self.device, "lab", "Calibrate the scale.")
+        worker = CurationWorker(self.device)
+        with patch.object(worker, "_start") as start:
+            worker.recover(startup=True)
+            start.assert_called_once()
+
+        def stop_after_push(deadline, observed_wake):
+            self.assertEqual(self._git(self.device, "rev-parse", "HEAD"), self._git(self.remote, "rev-parse", "main"))
+            state = worker._read()
+            state["stop"] = {"pid": state["pid"]}
+            worker._write(state)
+
+        with patch.object(worker, "_wait_for_work", side_effect=stop_after_push) as wait:
+            self.assertEqual(worker.run(), 0)
+            wait.assert_called_once()
+        self.assertEqual(list_learning_candidates(self.device)[0].candidate_id, item.candidate_id)
+        self.assertEqual(self._manager().push_submissions().status, "fresh")
+
     def test_admitted_remainder_survives_sync_to_another_coordinator(self):
         from rightmemory.learning_coordinator import LearningCoordinator
         from rightmemory.config import CurationBatchConfig

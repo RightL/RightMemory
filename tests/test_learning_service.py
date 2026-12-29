@@ -62,8 +62,8 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertNotEqual(expanded["all"], initial["all"])
 
         with patch(
-            "rightmemory.learning_service.list_learning_candidates",
-            side_effect=lambda *args, **kwargs: tuple(reversed(list_learning_candidates(*args, **kwargs))),
+            "rightmemory.learning.LearningState.pending",
+            return_value=tuple(reversed(list_learning_candidates(self.root))),
         ):
             self.assertEqual(identities(), expanded)
         self.assertEqual(

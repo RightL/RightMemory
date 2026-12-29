@@ -4,10 +4,10 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from rightmemory.learning import (
     LEARNING_DOMAINS,
+    _candidate_id,
     learning_batch_candidate_ids,
     write_learning_batch,
     is_learning_state_path,
@@ -337,20 +337,34 @@ class LearningStoreTests(IsolatedWriteTestBase):
         self.assertTrue(any("filename" in item for item in learning_validation_errors(self.root)))
 
     def test_failed_capture_leaves_no_source_or_temporary_worktree(self):
-        from rightmemory import learning
-        original_git = learning._git
-
-        def fail_commit(cwd, *args):
-            if args[:1] == ("commit",):
-                raise RuntimeError("simulated commit failure")
-            return original_git(cwd, *args)
-
-        with patch.object(learning, "_git", side_effect=fail_commit):
-            with self.assertRaisesRegex(RuntimeError, "simulated commit failure"):
-                submit_learning(self.root, "session", "Evidence.")
+        self._git("config", "user.name", " ")
+        with self.assertRaisesRegex(RuntimeError, "commit-tree"):
+            submit_learning(self.root, "session", "Evidence.")
         self.assertFalse((self.root / "learning").exists())
         self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
+        self.assertEqual(list((self.root / ".runtime").glob("capture-*")), [])
         self._assert_capture_cleanup()
+
+    def test_uncommitted_fix_cannot_mask_invalid_committed_learning(self):
+        candidate = submit_learning(self.root, "first", "First.")
+        path = self._candidate_path(candidate.candidate_id)
+        valid = path.read_bytes()
+        path.write_text("{}", encoding="utf-8")
+        self._commit_learning()
+        invalid_head = self._git("rev-parse", "HEAD")
+        path.write_bytes(valid)
+        with self.assertRaisesRegex(ValueError, "invalid learning store"):
+            submit_learning(self.root, "second", "Second.")
+        self.assertEqual(self._git("rev-parse", "HEAD"), invalid_head)
+        self.assertEqual(path.read_bytes(), valid)
+        self._assert_capture_cleanup()
+
+    def test_capture_rejects_checkout_filter_that_changes_evidence(self):
+        (self.root / ".gitattributes").write_text("learning/candidates/*.json ident\n")
+        with self.assertRaisesRegex(RuntimeError, "filters"):
+            submit_learning(self.root, "session", "The literal string is $Id$.")
+        self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
+        self.assertFalse((self.root / "learning").exists())
 
 
 class LearningPathSafetyTests(unittest.TestCase):
@@ -370,6 +384,22 @@ class LearningPathSafetyTests(unittest.TestCase):
         self.assertEqual(learning_validation_errors(self.root), [])
         self.assertEqual(learning_readable_files(self.root), ())
         self.assertEqual(list_learning_candidates(self.root), ())
+
+    def test_large_receipt_store_checks_individual_files_and_cross_domain_consistency(self):
+        digest = hashlib.sha256(b"sample").hexdigest()
+        for i in range(24):
+            key = _candidate_id("lab", str(i), digest)
+            record = dict(candidate_id=key, session_id="lab", request_id=str(i), evidence_sha256=digest)
+            for domain in LEARNING_DOMAINS:
+                self._write(f"learning/processed/{domain}/{key}.json", json.dumps(record).encode())
+        self.assertEqual(len(learning_files(self.root)), 24 * len(LEARNING_DOMAINS))
+        damaged = f"learning/processed/memory/{key}.json"
+        self._write(damaged, b"{}")
+        errors = learning_validation_errors(self.root)
+        self.assertTrue(any(damaged in error for error in errors))
+        self.assertTrue(any(key in error and "missing unprocessed evidence" in error for error in errors))
+        with self.assertRaises(ValueError):
+            list_learning_candidates(self.root)
 
     def test_inventory_includes_nested_curated_text_and_skill_assets(self):
         paths = [
