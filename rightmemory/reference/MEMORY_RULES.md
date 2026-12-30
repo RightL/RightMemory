@@ -89,6 +89,26 @@ Question nodes use ordinary node syntax. When a question concerns a specific gra
 
 When an answer becomes clear, place the answer in the appropriate Memory section and remove or revise the question.
 
+## Worked Example
+
+This fictional `MEMORY.md` shows how a decision and an open question fit together. Use only actual evidence when writing a store.
+
+```md
+# User Context
+
+- `seed-desk` The user coordinates a volunteer seed library. Borrowers can return seeds in any envelope, so the original packet often goes missing. → []
+
+# Projects
+
+## Seed Library {#seed-library}
+
+- `seed-lot-id` Different growers donate the same variety. The library matches returns by the lot code in the borrower's log because the variety name alone cannot identify the grower. → [rel:seed-desk]
+
+# Open Context Questions
+
+- `partner-returns` Do partner branches record the same lot code or assign a local one? → [todo:seed-lot-id]
+```
+
 ## Maintenance
 
 Update starts from shared candidate evidence; Maintain starts from existing material within the requested scope. Both use this core. Completing an update records a judgment, including when nothing merits retention. The program owns candidate removal, claims, and processing receipts; maintenance does not consume pending evidence.

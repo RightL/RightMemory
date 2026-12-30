@@ -28,6 +28,36 @@ Graph-linked `S#` instruction resources remain supported. Improve a relevant exi
 
 Behavioral preferences and user-redirection cases belong to the guidance curator when their value concerns how agents should work generally. Preserve work-specific method and outcome evidence here. Retaining the same evidence in more than one domain should add distinct value in each.
 
+## Worked Examples
+
+These fictional alternatives show how far the evidence supports generalizing. Choose the form that adds value without copying the same case into both.
+
+One observed outcome in `learning/experiences/packet-labels.md`
+
+```md
+# Drifting seed packet labels
+
+On the library printer the first row lined up, but the last row clipped the
+lot codes. Printing the same PDF at actual size fixed that sheet. We have
+not checked the branch printer or other label stock.
+```
+
+A reusable method in `learning/skills/check-label-alignment/SKILL.md`
+
+```md
+# Check label alignment before a print run
+
+When a PDF must match a pre-cut sheet, print one proof on plain paper at
+actual size. Hold it against the label stock up to a light.
+
+- If every row shifts equally, check the feed position and page margins.
+- If the error grows down the page, check scaling, page size and row spacing
+  before moving individual labels.
+
+Repeat the overlay with the longest name. Check the first and last rows
+and both outer columns for clipped text or codes crossing a cut line.
+```
+
 ## Maintenance
 
 Judge the affected experience or skill as a whole against the core, including whether existing material still adds value. Reconcile later uses, failures, and user interventions with the current experience or skill, keeping the context needed to understand the evidence without accumulating routine task history. Clarify applicability, improve the resources, or retire misleading instructions when the evidence warrants it. Preserve useful experience rather than manufacturing a polished skill from insufficient evidence.

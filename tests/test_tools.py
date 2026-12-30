@@ -1688,15 +1688,6 @@ class MemoryToolsTests(unittest.TestCase):
 
         self.assertIn("validation passed", result)
 
-    def test_packaged_memory_and_pursuit_examples_form_a_valid_graph(self):
-        repo_root = Path(__file__).resolve().parents[1]
-        shutil.copyfile(repo_root / "MEMORY.example.md", self.root / "MEMORY.md")
-        shutil.copyfile(repo_root / "PURSUITS.example.md", self.root / "PURSUITS.md")
-
-        result = self.tools.validate_memory()
-
-        self.assertIn("validation passed", result)
-
     def test_validate_memory_rejects_overfull_updater_corrections(self):
         (self.root / "MEMORY.md").write_text("# Durable {#durable}\n", encoding="utf-8")
         (self.root / "PURSUITS.md").write_text("# Pursuits\n", encoding="utf-8")

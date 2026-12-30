@@ -138,7 +138,7 @@ class InstallScriptTests(unittest.TestCase):
             memory_root.mkdir()
             subprocess.run(["git", "init", "-q"], cwd=memory_root, check=True)
 
-            result = self._install(memory_root, skills_target)
+            self._install(memory_root, skills_target)
 
             self.assertTrue((memory_root / "MEMORY.md").is_file())
             self.assertTrue((memory_root / "PURSUITS.md").is_file())
@@ -146,7 +146,6 @@ class InstallScriptTests(unittest.TestCase):
             self.assertFalse((memory_root / "AGENT_CORRECTION_MEMORY_RULES.md").exists())
             self.assertIn("memory: initial baseline", self._git(memory_root, "log", "--oneline", "-1"))
             self.assertEqual(self._git(memory_root, "status", "--short"), "")
-            self.assertIn("from MEMORY.example.md", result.stdout)
 
     def test_complete_non_git_root_is_preserved_and_baseline_committed(self):
         with tempfile.TemporaryDirectory() as tempdir:

@@ -7,7 +7,6 @@ import time
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -178,14 +177,23 @@ def remove_profile(default_root: Path, name: str) -> Profile:
         return profile
 
 
+def initialize_root_documents(root: Path) -> None:
+    """Give new stores structure without adding facts, graph ids or goals."""
+    for name, text in (
+        ("MEMORY.md", "# User Context\n\n# Projects\n\n# Open Context Questions\n"),
+        ("PURSUITS.md", "# Pursuits\n\n## Focus\n"),
+    ):
+        path = root / name
+        if not path.exists():
+            with path.open("x", encoding="utf-8", newline="\n") as document:
+                document.write(text)
+
+
 def initialize_memory_root(memory_root: Path, *, source_root: Path) -> None:
     root = Path(memory_root).expanduser()
     root.mkdir(parents=True, exist_ok=True)
     (root / "insight_logs").mkdir(exist_ok=True)
-    if not (root / "MEMORY.md").exists():
-        (root / "MEMORY.md").write_text(_memory_example_text(), encoding="utf-8")
-    if not (root / "PURSUITS.md").exists():
-        (root / "PURSUITS.md").write_text(_pursuits_example_text(), encoding="utf-8")
+    initialize_root_documents(root)
     _ensure_memory_gitignore(root)
     _ensure_runtime_gitignore(root / ".runtime")
     _ensure_git_repo(root)
@@ -208,20 +216,6 @@ def _normalize_profile_root(path: str | Path, *, base: Path | None = None) -> Pa
         return root.absolute()
     parent = Path.cwd() if base is None else Path(base).expanduser()
     return (parent / root).absolute()
-
-
-def _memory_example_text() -> str:
-    source_tree_seed = Path(__file__).resolve().parents[1] / "MEMORY.example.md"
-    if source_tree_seed.exists():
-        return source_tree_seed.read_text(encoding="utf-8")
-    return resources.files("rightmemory").joinpath("MEMORY.example.md").read_text(encoding="utf-8")
-
-
-def _pursuits_example_text() -> str:
-    source_tree_seed = Path(__file__).resolve().parents[1] / "PURSUITS.example.md"
-    if source_tree_seed.exists():
-        return source_tree_seed.read_text(encoding="utf-8")
-    return resources.files("rightmemory").joinpath("PURSUITS.example.md").read_text(encoding="utf-8")
 
 
 def _ensure_git_repo(root: Path) -> None:

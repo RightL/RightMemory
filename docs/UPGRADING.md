@@ -19,6 +19,15 @@ Pursuit remains the user's direction map. Root `corrections.md` remains feedback
 
 ## What Changed
 
+New stores start with headings. If you used `MEMORY.example.md` or
+`PURSUITS.example.md`, see the [worked examples](../README.md#new-stores-and-worked-examples)
+in the package's domain references.
+
+Reinstall leaves older examples in place, where Retrieve can still find them.
+For requested cleanup, check the surrounding edits, graph links and Focus
+references before removing any sample items. A marked section may contain
+real additions.
+
 [Install from a settings file](../README.md#install-from-a-settings-file)
 with `--config <settings.toml>` for a fresh store. Global Codex registration
 now requires explicit `--codex-mcp`. Reinstall with the same mode and paths

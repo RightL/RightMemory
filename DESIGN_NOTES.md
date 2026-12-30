@@ -23,6 +23,12 @@ parent flow with only the requested domain writable. Domain execution remains
 available within a parent task for delegation and recovery, without separate
 publication or evidence retirement.
 
+New stores start with grouping headings. Worked examples live alongside the
+domain rules so the first writer can see a complete record without putting
+fictional facts into retrieval, sharing or maintenance budgets. This also lets
+users edit the initial structure freely. A marker around sample text cannot
+distinguish an example from a user's later additions inside it.
+
 Capture and generalization have different thresholds. Useful circumstances or partial
 work experience may deserve retention without becoming a broad rule or polished skill.
 Curators preserve that value in ordinary context, guidance cases, or experience files.

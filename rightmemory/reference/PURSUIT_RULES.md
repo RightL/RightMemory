@@ -38,6 +38,26 @@ Update, ordinary orchestration, review, pruning, insight generation, and acting 
 
 The editor presents Focus as a small marker on the map. A direction can remain in the map without being focused. Removing a direction also removes its Focus reference.
 
+## Worked Example
+
+In this fictional `PURSUITS.md`, the user chose the map and asked to focus on seed saving.
+
+```md
+# Pursuits
+
+## Focus
+
+- `seed-saving`
+
+## Keep local seed varieties in circulation {#seed-exchange}
+
+### Help first-time growers save viable seed {#seed-saving}
+
+Make it possible to collect and store seed with ordinary household supplies.
+
+### Connect growers across branches {#grower-network}
+```
+
 ## Removal
 
 When the user decides a direction is completed, abandoned, or superseded, preserve only consequences that independently qualify for Memory, repair Focus and graph references, and remove the direction from the live map. Memory maintenance remains separately authorized; map deletion does not authorize unrelated Memory edits.

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from rightmemory import profiles as profiles_module
+from rightmemory.graph import build_graph_manifest
 from rightmemory.profiles import (
     Profile,
     ProfileError,
@@ -21,6 +22,8 @@ from rightmemory.profiles import (
     save_profiles,
     validate_profile_name,
 )
+from rightmemory.pursuit_tree import apply_operation, load_pursuit_tree
+from rightmemory.retrieval_index import build_retrieval_corpus
 
 
 class ProfileTests(unittest.TestCase):
@@ -170,6 +173,25 @@ class ProfileTests(unittest.TestCase):
         )
         self.assertIn("memory: initial baseline", git_head)
         self.assertEqual(profiles["alpha"].root, profile.root)
+
+    def test_fresh_profile_has_structure_without_search_results_or_map_entries(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = create_profile(Path(tempdir) / "default", "alpha").root
+            graph = build_graph_manifest(root)
+            self.assertFalse(graph.errors)
+            self.assertEqual(
+                {block.family for block in graph.blocks.values() if block.kind == "heading"},
+                {"memory", "pursuit"},
+            )
+            self.assertFalse(graph.items)
+            self.assertFalse(build_retrieval_corpus(root).entries)
+            self.assertFalse(load_pursuit_tree(root).items)
+
+            created = apply_operation(root, {"type": "create", "title": "Build a telescope"})
+            apply_operation(root, {"type": "edit_body", "id": created.selected_id, "body": "Observe Saturn."})
+            apply_operation(root, {"type": "set_focus", "id": created.selected_id, "focused": True})
+            self.assertEqual(load_pursuit_tree(root).focus_ids, (created.selected_id,))
+            self.assertEqual([e.key for e in build_retrieval_corpus(root).entries], [created.selected_id])
 
     def test_create_profile_registers_existing_memory_root(self):
         with tempfile.TemporaryDirectory() as tempdir:

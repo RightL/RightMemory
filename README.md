@@ -233,18 +233,36 @@ Git setup, the runtime and skills. On supported platforms the Codex SDK supplies
 its matching Codex runtime. Claude CLI discovery supports native executables
 and, on Windows, standard npm `.cmd` wrappers with matching `.ps1` files.
 
+### New stores and worked examples
+
+A fresh store or profile starts with headings for user context, projects and
+open questions in `MEMORY.md`, plus a Pursuit map with a Focus section in
+`PURSUITS.md`. You can start working immediately. Retrieve has no sample facts
+or goals to return. Guidance, experience and skill files appear when a curator
+has evidence worth keeping.
+
+The agents receive worked examples with their domain rules. To see how the
+same fictional seed library illustrates each kind of record, run
+`rightmemory reference <name>` with one of these names.
+
+| Name | Example |
+| --- | --- |
+| [`memory`](rightmemory/reference/MEMORY_RULES.md#worked-example) | A decision about tracking seed lots and an open question about returns |
+| [`guidance`](rightmemory/reference/AGENT_GUIDANCE_RULES.md#worked-example) | How the user wants to compare packet designs and when that preference applies |
+| [`work-skills`](rightmemory/reference/WORK_SKILLS_RULES.md#worked-examples) | A single printing experience and a reusable method for checking labels |
+| [`pursuit`](rightmemory/reference/PURSUIT_RULES.md#worked-example) | A user-chosen direction and its current focus |
+
+Git tracks the root documents and `.gitignore` allowlist in the initial commit.
+The root needs its own non-bare Git working tree outside other repositories.
+
 ### Updating an existing store
 
 Use the [existing installation checklist](docs/INSTALL.md#existing-installations).
 Reuse the original mode and paths. Omit `--config` and all flags that depend on
 it. If an upgrade reveals incompatible state, see [Upgrading](docs/UPGRADING.md).
 
-A fresh root receives `MEMORY.md`, `PURSUITS.md` and the tracked `.gitignore`
-allowlist, then Git records the initial state. The root needs its own non-bare
-Git working tree outside other repositories. A valid existing Markdown store
-without Git history gets an initial commit of the files as found. Reinstall
-preserves valid memory files and local settings. It leaves starter examples,
-schema upgrades and historical cleanup to the user and their agent.
+A valid existing Markdown store without Git history gets an initial commit of
+the files as found. Reinstall preserves valid memory files and local settings.
 
 The installer validates existing state before replacing the runtime. It asks
 a live configured worker to stop at a task boundary and refuses replacement
@@ -1222,8 +1240,6 @@ RightMemory/
 │   └── assets/
 ├── install.sh
 ├── install.ps1
-├── MEMORY.example.md
-├── PURSUITS.example.md
 ├── RIGHTMEMORY_EDIT_CORRECTIONS.example.md
 ├── rightmemory/
 │   ├── install_core.py
@@ -1232,6 +1248,8 @@ RightMemory/
 │   └── reference/
 │       ├── rightmemory-schema.md
 │       ├── MEMORY_RULES.md
+│       ├── AGENT_GUIDANCE_RULES.md
+│       ├── WORK_SKILLS_RULES.md
 │       ├── PURSUIT_RULES.md
 │       ├── AGENT_CORRECTION_MEMORY_RULES.md
 │       ├── RIGHTMEMORY_EDIT_CORRECTION_RULES.md

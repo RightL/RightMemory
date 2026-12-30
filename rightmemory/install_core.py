@@ -18,6 +18,7 @@ from . import config
 from .codex_setup import CodexSetupPlan, plan_codex_setup
 from .learning import learning_files, learning_validation_errors
 from .platform import prepare_command
+from .profiles import initialize_root_documents
 
 
 PYTHON_REQUIREMENT = ">=3.11"
@@ -461,14 +462,11 @@ class Installer:
 
     def _bootstrap_state(self) -> None:
         self.memory_root.mkdir(parents=True, exist_ok=True)
-        memory_file = self.memory_root / "MEMORY.md"
-        pursuits_file = self.memory_root / "PURSUITS.md"
-        shutil.copyfile(self.repo_root / "MEMORY.example.md", memory_file)
-        shutil.copyfile(self.repo_root / "PURSUITS.example.md", pursuits_file)
+        initialize_root_documents(self.memory_root)
         gitignore = self.memory_root / ".gitignore"
         _write_utf8(gitignore, MEMORY_GITIGNORE)
-        print(f"  [new]     {memory_file}  (from MEMORY.example.md)")
-        print(f"  [new]     {pursuits_file}  (from PURSUITS.example.md)")
+        print(f"  [new]     {self.memory_root / 'MEMORY.md'}")
+        print(f"  [new]     {self.memory_root / 'PURSUITS.md'}")
         print(f"  [new]     {gitignore}  (memory allowlist)")
 
     def _preserve_existing_state(self) -> None:
@@ -746,10 +744,8 @@ class Installer:
         separator = "\\" if self.is_windows else "/"
         print()
         print("Done. Next steps:")
-        print(
-            f"  1. Open {self.memory_root}{separator}MEMORY.md and "
-            f"{self.memory_root}{separator}PURSUITS.md and replace the examples with your own state."
-        )
+        print(f"  1. Check the memory root: {self.memory_root}")
+        print("     No manual setup of the documents is needed. For examples, run rightmemory reference memory.")
         if self.codex_mcp:
             print("  2. Restart Codex to load the global RightMemory MCP connection.")
             print("  3. Run rightmemory status to check progress.")
