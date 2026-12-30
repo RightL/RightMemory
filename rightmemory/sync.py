@@ -1432,8 +1432,9 @@ class SyncManager:
         return sorted(path for path in result.stdout.split("\0") if path)
 
     def _invalid_graph_result(self, root: Path) -> SyncResult | None:
-        validation = MemoryTools(root, role="sync-reconciler").validate_memory(
-            enforce_correction_capacity=False
+        # Both preflight and candidate validation already reject Learning errors separately.
+        validation = MemoryTools(root, role="sync-reconciler").validate_documents(
+            learning_errors=[], enforce_correction_capacity=False,
         )
         if not validation.startswith("validation failed:"):
             return None
