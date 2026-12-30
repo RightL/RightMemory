@@ -42,7 +42,7 @@ from .profiles import (
     resolve_memory_root,
     validate_profile_name,
 )
-from .reference import EXAMPLE_FILES, REFERENCE_FILES, read_reference
+from .reference import REFERENCE_FILES, read_reference
 from .platform import restart_current_process
 from .runtime import (
     AUTOMATIC_WRITE_ROLES,
@@ -244,7 +244,7 @@ def _reference_main(argv: list[str]) -> int:
         prog="rightmemory reference",
         description="Print one package-owned RightMemory reference",
     )
-    parser.add_argument("name", choices=(*REFERENCE_FILES, *EXAMPLE_FILES))
+    parser.add_argument("name", choices=tuple(REFERENCE_FILES))
     args = parser.parse_args(argv)
     print(read_reference(args.name), end="")
     return 0

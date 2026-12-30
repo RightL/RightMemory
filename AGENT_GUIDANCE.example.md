@@ -1,3 +1,5 @@
+> Fictional guidance. Write real guidance in a separate file in this directory. <!-- rightmemory:example:start -->
+
 # Comparing release options
 
 When the user asks whether the browser client and API can ship
@@ -8,3 +10,5 @@ The user leads releases and asked for this after a report said both builds passe
 left out whether a cached browser client could use the new API. That missing
 combination changed the rollout decision. For a single build failure, the
 user wants the failing step and instructions to reproduce it.
+
+<!-- rightmemory:example:end -->

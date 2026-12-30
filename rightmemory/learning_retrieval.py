@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, unquote
 
+from .graph import without_examples
 from .learning import learning_curated_files, list_learning_candidates
 
 
@@ -75,7 +76,9 @@ def learning_sources(memory_root: Path) -> dict[str, LearningSource]:
         source_id = "L#" + quote(relative, safe="/-._")
         if not is_learning_source_id(source_id):
             raise ValueError(f"unsupported learning source path: {relative}")
-        text = path.read_text(encoding="utf-8")
+        text = without_examples(path.read_text(encoding="utf-8"), keep_line_numbers=True)
+        if not text.strip():
+            continue
         kind = (
             "work skill" if relative.startswith("skills/") and path.name == "SKILL.md"
             else "work experience" if relative.startswith("experiences/")

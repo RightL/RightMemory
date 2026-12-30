@@ -1,3 +1,5 @@
+> Fictional skill. Give each real skill its own directory under `learning/skills/`. <!-- rightmemory:example:start -->
+
 # Check a paginated API change against a cached client
 
 Use this when a browser may keep an older client after an API rollout.
@@ -17,3 +19,5 @@ record just past the first page. Use a deterministic sort.
 
 Report the version pairs exercised. If client-first rollout is also possible,
 check the new client against the previous API before recommending that order.
+
+<!-- rightmemory:example:end -->

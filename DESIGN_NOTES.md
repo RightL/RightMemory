@@ -23,11 +23,10 @@ parent flow with only the requested domain writable. Domain execution remains
 available within a parent task for delegation and recovery, without separate
 publication or evidence retirement.
 
-New stores start with grouping headings. A marker around sample text cannot
-distinguish an example from a user's later additions inside it. Keeping examples
-in standalone files lets the first Update show a domain agent how to start
-without making fictional facts searchable. Existing processing receipts keep
-that input out of later batches even when the first Update retained nothing.
+The installer puts examples where users and agents can read them as they work.
+Retrieval and token counting omit marked blocks, so neither needs to track
+whether an agent has run before. The complete files remain available for
+editing and validation.
 
 Native domain workers rely on the task file for role instructions and the
 maintenance budget. Configured workers receive both from their runtime, so
@@ -74,8 +73,8 @@ work cases and supporting resources need the most. These are adjustable starting
 limits, not measured optima. Sharing one pool would let one domain's growth crowd
 out another purpose. Spare capacity does not make low-value content worth retaining.
 
-The program measures complete domain-owned text with one bundled, pinned tokenizer
-and enforces the configured ceiling when maintenance publishes. Ordinary updates
+The program measures domain-owned text outside marked examples with one bundled,
+pinned tokenizer and enforces the configured ceiling when maintenance publishes. Ordinary updates
 have no token cap: making room while judging incoming evidence would divide the
 agent's attention and may degrade deletion or compaction decisions. Updates can grow
 the retained state again; requested maintenance owns the broader cleanup judgment.

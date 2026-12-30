@@ -23,6 +23,7 @@ from rightmemory.profiles import (
     validate_profile_name,
 )
 from rightmemory.pursuit_tree import apply_operation, load_pursuit_tree
+from rightmemory.retained_text import count_retained_text
 from rightmemory.retrieval_index import build_retrieval_corpus
 
 
@@ -174,24 +175,25 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("memory: initial baseline", git_head)
         self.assertEqual(profiles["alpha"].root, profile.root)
 
-    def test_fresh_profile_has_structure_without_search_results_or_map_entries(self):
+    def test_starter_documents_are_tracked_but_do_not_consume_retrieval_or_maintenance_budget(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = create_profile(Path(tempdir) / "default", "alpha").root
             self.assertEqual(self._git(root, "status", "--short"), "")
             graph = build_graph_manifest(root)
             self.assertFalse(graph.errors)
-            self.assertEqual(
-                {block.family for block in graph.blocks.values() if block.kind == "heading"},
-                {"memory", "pursuit"},
-            )
-            self.assertFalse(graph.items)
-            self.assertFalse(build_retrieval_corpus(root).entries)
+            self.assertTrue(graph.items)
             self.assertFalse(load_pursuit_tree(root).items)
+            self.assertEqual(len(self._git(root, "ls-files", "learning").splitlines()), 3)
+            self.assertFalse(build_retrieval_corpus(root).entries)
+            for domain in ("memory", "guidance", "skills"):
+                self.assertEqual(count_retained_text(root, domain)["retained_text_tokens"], 0)
 
-            created = apply_operation(root, {"type": "create", "title": "Build a telescope"})
+            created = apply_operation(root, {"type": "create", "title": "Build a telescope", "after_id": None})
             apply_operation(root, {"type": "edit_body", "id": created.selected_id, "body": "Observe Saturn."})
             apply_operation(root, {"type": "set_focus", "id": created.selected_id, "focused": True})
             self.assertEqual(load_pursuit_tree(root).focus_ids, (created.selected_id,))
+            visible = build_graph_manifest(root, include_examples=False)
+            self.assertEqual([item_id for item_id, _, _ in visible.focus_ids], [created.selected_id])
             self.assertEqual([e.key for e in build_retrieval_corpus(root).entries], [created.selected_id])
 
     def test_create_profile_registers_existing_memory_root(self):

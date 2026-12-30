@@ -18,7 +18,7 @@ from . import config
 from .codex_setup import CodexSetupPlan, plan_codex_setup
 from .learning import learning_files, learning_validation_errors
 from .platform import prepare_command
-from .profiles import initialize_root_documents
+from .profiles import STARTER_DOCUMENTS, initialize_root_documents
 
 
 PYTHON_REQUIREMENT = ">=3.11"
@@ -465,8 +465,8 @@ class Installer:
         initialize_root_documents(self.memory_root)
         gitignore = self.memory_root / ".gitignore"
         _write_utf8(gitignore, MEMORY_GITIGNORE)
-        print(f"  [new]     {self.memory_root / 'MEMORY.md'}")
-        print(f"  [new]     {self.memory_root / 'PURSUITS.md'}")
+        for relative, filename in STARTER_DOCUMENTS.items():
+            print(f"  [new]     {self.memory_root / relative}  (from {filename})")
         print(f"  [new]     {gitignore}  (memory allowlist)")
 
     def _preserve_existing_state(self) -> None:
@@ -745,7 +745,7 @@ class Installer:
         print()
         print("Done. Next steps:")
         print(f"  1. Check the memory root: {self.memory_root}")
-        print("     No manual setup of the documents is needed. For an example, run rightmemory reference memory-example.")
+        print("     Keep real content outside the marked examples in MEMORY.md, PURSUITS.md and learning/.")
         if self.codex_mcp:
             print("  2. Restart Codex to load the global RightMemory MCP connection.")
             print("  3. Run rightmemory status to check progress.")

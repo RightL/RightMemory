@@ -19,14 +19,10 @@ Pursuit remains the user's direction map. Root `corrections.md` remains feedback
 
 ## What Changed
 
-New stores start with headings. The installer and profile creator no longer
-copy `MEMORY.example.md` and `PURSUITS.example.md` into the store. The
-[worked examples](../README.md#new-stores-and-worked-examples) ship separately.
-
-Reinstall leaves older examples in place, where Retrieve can still find them.
-For requested cleanup, check the surrounding edits, graph links and Focus
-references before removing any sample items. A marked section may contain
-real additions.
+Retrieve and maintenance counts now skip complete [starter example blocks](../README.md#starter-examples).
+Check any real entries you added inside the markers, especially Focus entries in
+an older `PURSUITS.md`. Move those entries outside the block to make them
+retrievable. Reinstall leaves existing files as found and adds no missing examples.
 
 [Install from a settings file](../README.md#install-from-a-settings-file)
 with `--config <settings.toml>` for a fresh store. Global Codex registration

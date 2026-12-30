@@ -16,23 +16,20 @@ from typing import Any
 from .assistant_write import AssistantStaleVersionError, AssistantWriteManager
 from .automatic_effects import replay_memory_operation_effects
 from .config import load_curation_role_config, load_sync_config
-from .corrections import AGENT_CORRECTION_SOURCE_PATHS
 from .curation_batch import select_curation_batch
 from .curation_budget import domain_budget
 from .curation_history import CandidateHistory
-from .graph import build_graph_manifest
 from .isolated_write import WorktreeLease
 from .git_storage import git
 from .learning import (
-    CURATION_SCOPES, DOMAIN_ROLES, LEARNING_DOMAINS, LearningCandidate, LearningClaim, LearningState,
-    curation_domains, learning_claims, learning_write_path, list_learning_candidates,
-    parse_learning_claim, read_learning_state, submit_learning,
+    DOMAIN_ROLES, LEARNING_DOMAINS, LearningCandidate, LearningClaim, learning_claims,
+    list_learning_candidates, parse_learning_claim, read_learning_state, submit_learning,
+    CURATION_SCOPES, curation_domains,
 )
 from .learning_coordinator import (
     LearningClaimLost, LearningCoordinator, LearningSemanticBaseChanged,
 )
 from .platform import lock_file, rightmemory_command, unlock_file
-from .reference import ReferenceName, read_reference
 from .semantic_operation import FINAL_PHASES, SemanticOperationStore
 from .session import _ensure_durable_directory, _ensure_runtime_gitignore, _fsync_directory
 from .sync import SyncManager
@@ -498,7 +495,7 @@ class LearningService:
             raise ValueError("domain instructions must be text")
         with self._locked():
             record = self._task(task_id)
-            state = self._check_current(record)
+            self._check_current(record)
             if record["executor"] == "configured" and _executor != "configured":
                 raise ValueError("configured parents require worker-run for each domain")
             if domain not in record["children"]:
@@ -526,13 +523,6 @@ class LearningService:
             text = ""
             if _executor == "native":
                 text = build_cli_agent_instructions(task.worktree, DOMAIN_ROLES[domain], curation_mode=mode) + "\n\n"
-            if mode == "update" and state is not None:
-                for name, destination in _first_update_examples(self.memory_root, state, domain):
-                    text += (
-                        f"Fictional example for {destination}. Use it for structure only. "
-                        "Never copy its content or treat it as evidence.\n\n"
-                        f"{read_reference(name).strip()}\n\nEnd of example.\n\n"
-                    )
             text += f"{self._curation_context(record, domain)}\n\n{instructions}\n"
             text += (
                 "\nDo your assigned domain work yourself, without further delegation. "
@@ -884,15 +874,11 @@ class LearningService:
             raise ValueError("curator task does not match its shared claim")
         return claim
 
-    def _check_current(self, record: dict, *, require_claim: bool = True) -> LearningState | None:
+    def _check_current(self, record: dict, *, require_claim: bool = True) -> None:
         if self._active_id(record["domain"]) != record["task_id"] or self._task(record["task_id"])["status"] != "running":
             raise LearningClaimLost("curator task was replaced; inspect its status before proceeding")
-        if not require_claim:
-            return None
-        state = read_learning_state(self.memory_root)
-        if state.claims.get(record["domain"]) != self._claim(record):
+        if require_claim and self.coordinator.current_claim(record["domain"]) != self._claim(record):
             raise LearningClaimLost("curator shared claim was replaced or completed")
-        return state
 
     def _active_id(self, domain: str) -> str | None:
         record = self._read(self.root / "active.json")
@@ -1027,31 +1013,6 @@ def _validate_domain(domain: str) -> None:
 def _validate_executor(executor: str) -> None:
     if executor not in {"native", "configured"}:
         raise ValueError("curation executor must be native or configured")
-
-
-def _first_update_examples(
-    root: Path, state: LearningState, domain: str,
-) -> tuple[tuple[ReferenceName, str], ...]:
-    # A no-change Update also leaves receipts. Never repeat onboarding just
-    # because a domain stays empty, or because history search is disabled.
-    if state.receipts[domain]:
-        return ()
-    if domain == "memory":
-        if any(item.family == "memory" for item in build_graph_manifest(root).items.values()):
-            return ()
-        return (("memory-example", "MEMORY.md"),)
-    if any(learning_write_path(domain, path.relative_to(root).as_posix()) for path in state.curated_files):
-        return ()
-    if domain == "guidance":
-        if any((root / name).is_file() for name in AGENT_CORRECTION_SOURCE_PATHS.values()):
-            return ()
-        return (("guidance-example", "learning/guidance/release-options.md"),)
-    if any(root.glob("MEMORY_SKILL_*.md")):
-        return ()
-    return (
-        ("experience-example", "learning/experiences/pagination.md"),
-        ("skill-example", "learning/skills/check-pagination/SKILL.md"),
-    )
 
 
 def _curation_input(data: dict) -> str:

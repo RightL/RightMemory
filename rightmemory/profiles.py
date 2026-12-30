@@ -7,6 +7,7 @@ import time
 import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -177,16 +178,27 @@ def remove_profile(default_root: Path, name: str) -> Profile:
         return profile
 
 
+STARTER_DOCUMENTS = {
+    "MEMORY.md": "MEMORY.example.md",
+    "PURSUITS.md": "PURSUITS.example.md",
+    "learning/guidance/example.md": "AGENT_GUIDANCE.example.md",
+    "learning/experiences/example.md": "WORK_EXPERIENCE.example.md",
+    "learning/skills/example/SKILL.md": "WORK_SKILL.example.md",
+}
+
+
 def initialize_root_documents(root: Path) -> None:
-    """Give new stores structure without adding facts, graph ids or goals."""
-    for name, text in (
-        ("MEMORY.md", "# User Context\n\n# Projects\n\n# Open Context Questions\n"),
-        ("PURSUITS.md", "# Pursuits\n\n## Focus\n"),
-    ):
-        path = root / name
-        if not path.exists():
-            with path.open("x", encoding="utf-8", newline="\n") as document:
-                document.write(text)
+    """Copy the editable examples only when creating a new store."""
+    package = resources.files("rightmemory")
+    for relative, filename in STARTER_DOCUMENTS.items():
+        source = package.joinpath(filename)
+        if not source.is_file():
+            source = Path(__file__).resolve().parents[1] / filename
+        data = source.read_bytes()
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as document:
+            document.write(data)
 
 
 def initialize_memory_root(memory_root: Path, *, source_root: Path) -> None:
@@ -238,7 +250,7 @@ def _ensure_git_author(root: Path) -> None:
 def _ensure_initial_memory_commit(root: Path) -> None:
     if _git(root, "rev-parse", "--verify", "HEAD", check=False).returncode == 0:
         return
-    memory_files = [".gitignore", "MEMORY.md", "PURSUITS.md"]
+    memory_files = [".gitignore", *STARTER_DOCUMENTS]
     memory_files.extend(sorted(path.name for path in root.glob("MEMORY_*.md")))
     memory_files.extend(
         sorted(path.name for path in root.glob("PURSUIT_*.md"))

@@ -10,12 +10,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .corrections import AGENT_CORRECTION_SOURCE_PATHS, annotate_agent_correction_entries
+from .git_storage import git, git_blobs
+from .graph import without_examples
 from .retrieve_selection import DeliveredRange, RetrieveDeliveryCoverage
 from .session import _ensure_runtime_gitignore, _fsync_directory, _safe_session_id
 
 
 SNAPSHOT_HEADER = "Daily RightMemory root snapshot"
-SNAPSHOT_SCOPE = "rightmemory-roots-v3"
+SNAPSHOT_SCOPE = "rightmemory-roots-v4"
 DIFF_HEADER = "RightMemory root changes since previous retrieve turn"
 UPDATED_MATERIAL_HEADER = "Updated retrieval material"
 CURRENT_MATERIAL_HEADER = "Current retrieval material"
@@ -176,47 +178,13 @@ def current_memory_head(memory_root: Path) -> str | None:
 def memory_diff_since(memory_root: Path, old_commit: str | None, new_commit: str | None) -> str:
     if not old_commit or not new_commit or old_commit == new_commit:
         return ""
-    changed = _changed_root_memory_paths(memory_root, old_commit, new_commit)
-    if not changed:
-        return ""
-    correction_sources = {
-        path: source_id
-        for source_id, path in AGENT_CORRECTION_SOURCE_PATHS.items()
-    }
-    ordinary_paths = [path for path in changed if path not in correction_sources]
     parts: list[str] = []
-    if ordinary_paths:
-        result = subprocess.run(
-            ["git", "diff", old_commit, new_commit, "--", *ordinary_paths],
-            cwd=memory_root,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"git diff failed: {result.stderr.strip()}")
-        if result.stdout.strip():
-            parts.append(result.stdout.strip())
-
-    for path in changed:
-        source_id = correction_sources.get(path)
-        if source_id is None:
-            continue
-        old_text = _git_file_text(memory_root, old_commit, path)
-        new_text = _git_file_text(memory_root, new_commit, path)
-        old_annotated = (
-            "" if old_text is None else annotate_agent_correction_entries(old_text, source_id)
-        )
-        new_annotated = (
-            "" if new_text is None else annotate_agent_correction_entries(new_text, source_id)
-        )
+    # A Git hunk can begin inside an example. Filter both full revisions first.
+    for path, (old_text, new_text) in _changed_root_memory_files(memory_root, old_commit, new_commit).items():
         rendered = "\n".join(
             difflib.unified_diff(
-                old_annotated.splitlines(),
-                new_annotated.splitlines(),
+                _root_context(path, old_text or "").splitlines(),
+                _root_context(path, new_text or "").splitlines(),
                 fromfile="/dev/null" if old_text is None else f"a/{path}",
                 tofile="/dev/null" if new_text is None else f"b/{path}",
                 lineterm="",
@@ -275,68 +243,45 @@ def format_current_material_block(text: str) -> str:
     return f"# {CURRENT_MATERIAL_HEADER}\n\n{clean}"
 
 
+def _root_context(path: str, text: str) -> str:
+    for source_id, filename in AGENT_CORRECTION_SOURCE_PATHS.items():
+        if path == filename:
+            return annotate_agent_correction_entries(text, source_id)
+    return without_examples(text)
+
+
 def _render_snapshot_text(memory_root: Path, paths: list[str]) -> str:
     parts = [SNAPSHOT_HEADER, ""]
-    correction_sources = {
-        path: source_id
-        for source_id, path in AGENT_CORRECTION_SOURCE_PATHS.items()
-    }
     for relative in paths:
-        text = (memory_root / relative).read_text(encoding="utf-8")
-        source_id = correction_sources.get(relative)
-        if source_id is not None:
-            text = annotate_agent_correction_entries(text, source_id)
+        text = _root_context(relative, (memory_root / relative).read_text(encoding="utf-8"))
         parts.append(f"===== {relative} =====")
         parts.append(text.rstrip())
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
 
 
-def _changed_root_memory_paths(memory_root: Path, old_commit: str, new_commit: str) -> list[str]:
+def _changed_root_memory_files(
+    memory_root: Path, old_commit: str, new_commit: str,
+) -> dict[str, tuple[str | None, str | None]]:
     root_names = {
         "MEMORY.md",
         "PURSUITS.md",
         *AGENT_CORRECTION_SOURCE_PATHS.values(),
     }
-    result = subprocess.run(
-        ["git", "diff", "--name-only", old_commit, new_commit, "--", *sorted(root_names)],
-        cwd=memory_root,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
+    changes = git(
+        memory_root, "diff", "--raw", "--no-abbrev", "--no-renames",
+        old_commit, new_commit, "--", *sorted(root_names),
     )
-    if result.returncode != 0:
-        raise RuntimeError(f"git diff --name-only failed: {result.stderr.strip()}")
-    paths = [raw.strip() for raw in result.stdout.splitlines() if raw.strip() in root_names]
-    return sorted(set(paths))
-
-
-def _git_file_text(memory_root: Path, commit: str, path: str) -> str | None:
-    exists = subprocess.run(
-        ["git", "cat-file", "-e", f"{commit}:{path}"],
-        cwd=memory_root,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    if exists.returncode != 0:
-        return None
-    result = subprocess.run(
-        ["git", "show", f"{commit}:{path}"],
-        cwd=memory_root,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"git show failed for {path}: {result.stderr.strip()}")
-    return result.stdout
+    pairs = {}
+    for change in changes.splitlines():
+        metadata, path = change.split("\t", 1)
+        if path in root_names:
+            _, _, old, new, _ = metadata.split()
+            pairs[path] = (old, new)
+    # Git uses an all-zero id for a missing side of a creation or deletion.
+    ids = {oid for pair in pairs.values() for oid in pair if oid.strip("0")}
+    contents = {oid: data.decode("utf-8") for oid, data in zip(ids, git_blobs(memory_root, ids), strict=True)}
+    return {path: (contents.get(old), contents.get(new)) for path, (old, new) in pairs.items()}
 
 
 def _snapshot_from_dict(data: dict[str, object]) -> DailySnapshot:

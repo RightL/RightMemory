@@ -23,7 +23,7 @@
 - `rightmemory/learning.py` owns the shared candidate store, per-domain processing records, and canonical learning file validation. `rightmemory/learning_service.py` coordinates Memory, guidance, and skills curation through the same preparation and publication lifecycle; installation, sync, retrieval, and execution consume these helpers rather than parsing that state again.
 - `rightmemory/reference/rightmemory-schema.md` defines the shared Memory and Pursuit graph and file schema; `rightmemory/reference/PURSUIT_RULES.md` defines Pursuit lifecycle judgment; `rightmemory/reference/AGENT_CORRECTION_MEMORY_RULES.md` defines the fixed Agent Correction Memory module.
 - `rightmemory/reference/RIGHTMEMORY_EDIT_CORRECTION_RULES.md` defines non-semantic feedback about edits to RightMemory; `RIGHTMEMORY_EDIT_CORRECTIONS.example.md` illustrates its format.
-- `profiles.initialize_root_documents` supplies the initial headings for installers and profiles. Keep worked examples in the top-level `*.example.md` files, separate from active user state and standing role instructions.
+- `rightmemory.profiles.STARTER_DOCUMENTS` maps the five top-level starter examples to their locations in new stores. Installers and new profiles use the same mapping.
 - `install.sh` and `install.ps1` are platform bootstraps for the shared stdlib-only `rightmemory.install_core` transaction.
 - Use `README.md` for behavior, usage, command, configuration, and file-layout documentation. Use `DESIGN_NOTES.md` for durable design rationale.
 

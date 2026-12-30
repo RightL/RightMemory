@@ -1,5 +1,6 @@
-> Fictional example of MEMORY.md. Use the structure with evidence from the
-> user's own work. Keep the sample nodes and ids out of the user's store. <!-- rightmemory:example:start -->
+> This starter template is copied into a new RightMemory root during bootstrap.
+> Add real user/project Memory before this block, and do not treat sample nodes as user facts.
+> Requested `maintain-rightmemory` work may remove the block once real Memory provides a clear working structure. <!-- rightmemory:example:start -->
 
 # Sample Project Graph — Example Domain {#sample-project-graph}
 

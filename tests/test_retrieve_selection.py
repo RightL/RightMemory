@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 import rightmemory.retrieve_selection as retrieve_selection_module
+from rightmemory.retrieval_index import build_retrieval_corpus
 from rightmemory.retrieve_selection import (
     LineRange,
     RetrieveDeliveryCoverage,
@@ -145,6 +146,33 @@ class RetrieveSelectionRendererTests(unittest.TestCase):
         self.assertIn("Child body.", node.text)
         self.assertNotIn("- `project-fact`", node.text)
         self.assertNotIn("## Detail {F#detail}", node.text)
+
+    def test_marked_examples_are_unselectable_even_via_a_parent_or_an_earlier_delivery(self):
+        path = self.root / "MEMORY.md"
+        before = "# Field guide {#guide}\n\nField sites.\n\n- `north` Site A. -> [rel:south]\n"
+        sample = "- `south` Site B. -> []\n"
+        after = "- `east` Site C. -> []\n"
+        path.write_text(before + sample + after, encoding="utf-8")
+        prior = self.renderer.render(RetrieveSelection(ids=["guide"])).delivery
+        path.write_text(
+            before + "<!-- rightmemory:example:start -->\n" + sample
+            + "<!-- rightmemory:example:end -->\n" + after, encoding="utf-8",
+        )
+        (self.root / "PURSUITS.md").write_text(
+            "<!-- rightmemory:pursuit-example:start -->\n## Trip {#trip}\nA tour.\n"
+            "<!-- rightmemory:pursuit-example:end -->\n", encoding="utf-8",
+        )
+        expected = {"guide", "north", "east"}
+        self.assertEqual(set(self.renderer.render(RetrieveSelection(ids=["guide"])).delivery.local_items), expected)
+        self.assertEqual(set(self.renderer.current_delivery_selection(prior).ids), expected)
+        indexed = build_retrieval_corpus(self.root).entries
+        self.assertEqual({entry.key for entry in indexed if not entry.key.startswith("AC#")}, expected)
+        for item_id in ("south", "trip"):
+            with self.assertRaises(RetrieveSelectionError):
+                self.renderer.render(RetrieveSelection(ids=[item_id]))
+        path.write_text(before + after, encoding="utf-8")
+        with self.assertRaises(RetrieveSelectionError):
+            build_retrieval_corpus(self.root)
 
     def test_local_rendering_uses_the_canonical_index_without_shadow_parsers(self):
         rendered = self.renderer.render(RetrieveSelection(ids=["child-fact"]))

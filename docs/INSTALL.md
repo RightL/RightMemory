@@ -172,10 +172,9 @@ rightmemory status
    Never submit test evidence to the user's personal store.
 
 Report the root, client, maintenance choice, models, checks passed and anything
-unverified. Say “provider default” for an unspecified model. New stores have
-starter headings. Leave them ready for the user's own content. The first
-Update supplies [worked examples](../README.md#new-stores-and-worked-examples)
-to domain agents that need them. Keep examples out of the user's files.
+unverified. Say “provider default” for an unspecified model. A new store has
+[starter examples](../README.md#starter-examples). Leave them intact unless
+the user requested personalization. Write real content outside the markers.
 
 ### Check existing role settings
 

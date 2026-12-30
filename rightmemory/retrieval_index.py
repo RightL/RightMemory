@@ -60,9 +60,13 @@ def search_passages(text: str) -> list[str]:
 
 def build_retrieval_corpus(memory_root: Path) -> RetrievalCorpus:
     root = Path(memory_root).resolve()
-    manifest = build_graph_manifest(root)
+    manifest = build_graph_manifest(root, include_examples=False)
     if manifest.errors:
-        raise RetrieveSelectionError("cannot index invalid Memory: " + "; ".join(manifest.errors[:5]))
+        # A real item can link to an example hidden from this projection.
+        # Check validity against the complete store only when the projection fails.
+        errors = build_graph_manifest(root).errors
+        if errors:
+            raise RetrieveSelectionError("cannot index invalid Memory: " + "; ".join(errors[:5]))
     entries: list[RetrievalEntry] = []
     renderer = RetrieveSelectionRenderer(root, max_output_chars=2**63 - 1)
     _graph_entries(manifest, entries)
