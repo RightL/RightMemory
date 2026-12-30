@@ -11,9 +11,6 @@ from .reference import read_reference
 ROLE_PROMPTS = {
     CURATION_PARENT_ROLE,
     "guidance-curator",
-    "historian",
-    "insight",
-    "pruner",
     "retrieve",
     "shared-view-builder",
     "skills-curator",
@@ -55,7 +52,6 @@ RightMemory store:
 {corrections_store}- shared_views.toml
 - shares.toml
 - shared_views/<view-id>/view.md, recipe.toml, question.toml, retriever.md
-- insight_logs/
 
 Follow the canonical role instructions below. Use the embedded package references as the schema and rule source of truth.
 {final_reply}
@@ -75,6 +71,7 @@ def build_instructions(
     role: str,
     *,
     curation_mode: str | None = None,
+    curation_task: bool = False,
 ) -> str:
     if role not in ROLE_PROMPTS:
         raise ValueError(f"role must be one of: {_role_list()}")
@@ -83,7 +80,7 @@ def build_instructions(
     role_guidance = _role_guidance(role, curation_mode)
     command_guidance = _command_guidance(role)
     sync_guidance = _sync_guidance(role)
-    tool_guidance = _tool_guidance(role, curation_mode)
+    tool_guidance = _curation_tools(role, curation_mode) if curation_task else _tool_guidance(role, curation_mode)
     if role == "retrieve":
         final_reply = "- Finish through the terminal retrieve-selection output type; do not return natural-language prose."
     else:
@@ -99,7 +96,7 @@ Command-selected behavior:
 
 Workspace rule:
 - The provided tools are rooted at the RightMemory memory store.
-- Use store-relative paths such as `MEMORY.md`, `PURSUITS.md`, and `insight_logs/*.md` when they are allowed for the selected role.
+- Use store-relative paths such as `MEMORY.md` and `PURSUITS.md` when they are allowed for the selected role.
 - Do not read, write, inspect, or run commands against paths outside the memory store.
 {tool_guidance}
 {final_reply}
@@ -111,7 +108,6 @@ RightMemory source of truth:
 - F# detail files use the containing tree's MEMORY_<slug>.md or PURSUIT_<slug>.md name.
 - The package-owned module rules define what belongs in Memory, Pursuit, and Agent Corrections.
 - corrections.md contains RightMemory Edit Feedback read by Update; it is not semantic RightMemory state or ordinary retrieval context.
-- Insight logs are stored under insight_logs/.
 - Share relationships are stored in shares.toml.
 - Shared-view resolver metadata is stored in shared_views.toml.
 - Provider-owned shared-view source files live under shared_views/<view-id>/; dist/ output there is generated preview or publishing output, not active memory.
@@ -154,12 +150,6 @@ def _command_guidance(role: str) -> str:
             "- Do not edit RightMemory files or use git write tools in this mode. If the caller asks you to preserve "
             "or change memory, direct them to `rightmemory submit` or the relevant maintenance skill."
         )
-    if role == "historian":
-        return (
-            "- The `rightmemory history` command selected historical retrieval. Treat every caller message as a "
-            "read-only archaeology request over pruned memory and Git history.\n"
-            "- Return historical matches as historical or pruned memory, not active memory. Do not edit memory files."
-        )
     if role == CURATION_PARENT_ROLE:
         return "- The curation task selects the scope and mode for this isolated worktree."
     if role in DOMAIN_ROLES.values():
@@ -167,17 +157,6 @@ def _command_guidance(role: str) -> str:
             "- The curation task selects Update or Maintain within this domain. Update starts from pending "
             "evidence; Maintain starts from the supplied scope and existing material.\n"
             "- Work in the task's isolated worktree. Candidate evidence, claims, and receipts are program-owned."
-        )
-    if role == "pruner":
-        return (
-            "- The `rightmemory prune` command selected active-memory pruning. Treat the caller message as the "
-            "current prune generation context.\n"
-            "- Edit memory files when the supplied generation context says pruning is due."
-        )
-    if role == "insight":
-        return (
-            "- The `rightmemory insight` command selected insight behavior. Run one reflection cycle for the memory store.\n"
-            "- Treat the caller message as an optional operator hint, not as the ordinary source of truth."
         )
     if role == "sync-reconciler":
         return (
@@ -198,8 +177,6 @@ def _command_guidance(role: str) -> str:
 
 
 def _sync_guidance(role: str) -> str:
-    if role == "historian":
-        return "- Historical retrieval uses local memory and does not perform sync preflight by default."
     if role == "retrieve":
         return (
             "- Before model start, Retrieve may silently admit a clean bounded global-sync refresh and pulls "
@@ -217,6 +194,34 @@ def _sync_guidance(role: str) -> str:
     return ""
 
 
+_FILE_GUIDANCE = (
+    "- Use `list_files`, `grep` and `read_file` to inspect files. Read an existing file before editing it. "
+    "For a long page continue at the returned offset and column.\n"
+    "- Use `edit_file` with a unique old_text and its new_text. For several changes to one file, pass "
+    "`replacements` in order. If any match fails, the file stays unchanged.\n"
+    "- Use `create_file`, `rename_file` and `delete_file` for file creation, moves and removal."
+)
+
+
+def _curation_tools(role: str, mode: str | None) -> str:
+    lines = [_FILE_GUIDANCE]
+    if mode == "maintain":
+        lines.append(
+            "- After changes, check the updated retained-token count. Use `count_curation_tokens` "
+            "for per-file details or a fresh count. The parent supplies the domain."
+        )
+    if role == CURATION_PARENT_ROLE:
+        lines.append(
+            "- Run each selected domain through `run_curator`. Wait for all of them before reviewing "
+            "`git_status` and `git_diff`. Read new untracked files directly because the diff omits them. "
+            "Correct the combined result within the selected domains, "
+            "run `validate_memory`, then use `git_add` and `git_commit` for approved changes."
+        )
+    else:
+        lines.append("- Edit only your domain and return your findings. The parent validates and commits the shared draft.")
+    return "\n".join(lines)
+
+
 def _tool_guidance(role: str, curation_mode: str | None) -> str:
     if role == "retrieve":
         return (
@@ -229,21 +234,9 @@ def _tool_guidance(role: str, curation_mode: str | None) -> str:
             "- `read_mf(mf_id, resource_id=None)` reads a validated mirrored Memory document or one of its "
             "referenced F#, M#, or S# resources."
         )
-    if role == "historian":
-        return (
-            "- Use the provided read-only tools for `read`, `grep`, `glob`, restricted `read_command`, outline, "
-            "validation, `git_log`, and `git_show_file`.\n"
-            "- Use `git_log` to inspect `prune:` commit ledgers and `git_show_file` to recover memory snapshots."
-        )
-    if role == "insight":
-        return (
-            "- Use the provided tools for memory-root reads, Insight log creation or refinement, git inspection, and committing Insight logs.\n"
-            "- Commit tools are scoped to `insight_logs/*.md`; keep active memory and unrelated files out of Insight commits.\n"
-            "- Do not run memory validation; Insight does not edit the memory graph."
-        )
     if role == "shared-view-builder":
         return (
-            "- Use read/search tools to inspect provider memory and shared-view source files.\n"
+            _FILE_GUIDANCE + "\n"
             "- For file views, call exactly one of `create_extractive_file_view` or "
             "`create_generative_file_view` instead of hand-writing `recipe.toml`. If it returns "
             "`failed: ...`, correct the selected ids or arguments and call it again.\n"
@@ -255,31 +248,18 @@ def _tool_guidance(role: str, curation_mode: str | None) -> str:
             "or reading existing artifacts."
         )
     guidance = (
-        "- Use the provided tools for `read`, `grep`, `glob`, restricted `read_command`, outline, exact file "
-        "edits, file creation, file deletion, file renames, git inspection, and validation.\n"
-        "- Use `validate_memory` to run a graph and schema sanity pass before finishing memory edits.\n"
-        "- `read_command` accepts common read-only shell forms such as `cat path`, `sed -n 'X,Yp' path`, "
-        "`rg pattern`, `rg --files`, `git status --short`, and `git diff`. It does not run a general shell.\n"
-        "- For edits to existing file content, use `edit_file(path, old_string, new_string, replace_all=false)`. "
-        "Read the target file first with `read`, `cat`, or `sed -n`, copy `old_string` from the current file text, "
-        "and make it large enough to identify the intended occurrence.\n"
-        "- Use `create_file`, `delete_file`, and `rename_file` for file lifecycle changes instead of encoding "
-        "those operations as textual replacements.\n"
+        _FILE_GUIDANCE + "\n"
+        "- Use `validate_memory` to check the graph and schema before finishing memory edits.\n"
         "- Choose the edit shape that makes memory clearer; create, move, split, merge, or rewrite structure "
         "when that improves the tree or graph."
     )
-    if role == "pruner":
-        guidance += (
-            "\n- Use `git_log` to inspect previous `prune:` ledgers and `git_show_file` to compare boundary snapshots.\n"
-            "- Use `git_commit(..., allow_empty=true)` for `prune: checkpoint` commits that advance the prune ledger."
-        )
     if role == "sync-reconciler":
         guidance += (
             "\n- Commit and edit tools are scoped to `MEMORY.md`, `MEMORY_*.md`, `PURSUITS.md`, `PURSUIT_*.md`, "
             "`corrections.md`, curated `learning/guidance/`, `learning/experiences/`, and `learning/skills/` content, "
             "`shared_views.toml`, `shares.toml`, "
             "`shared_views/<view-id>/view.md`, `shared_views/<view-id>/retriever.md`, "
-            "`shared_views/<view-id>/recipe.toml`, `shared_views/<view-id>/question.toml`, and `insight_logs/*.md` for sync repair; keep unrelated untracked files out of repair commits "
+            "`shared_views/<view-id>/recipe.toml`, and `shared_views/<view-id>/question.toml` for sync repair; keep unrelated untracked files out of repair commits "
             "unless the caller explicitly asks about them.\n"
             "- `git_discard(paths)` is destructive. Use it for invalid, partial, or unsafe memory-owned "
             "changes after inspecting the diff."
@@ -303,7 +283,6 @@ def _role_reference_guidance(role: str) -> str:
     guidance = ""
     semantic_writers = {
         CURATION_PARENT_ROLE,
-        "pruner",
         "shared-view-builder",
         "sync-reconciler",
         "update",

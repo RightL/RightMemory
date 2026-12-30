@@ -181,6 +181,6 @@ MEMORY_agent-corrections-writing.md
 MEMORY_agent-corrections-design.md
 ```
 
-Operational or supporting files such as `corrections.md`, shared-view metadata, generated imports, share metadata, and insight logs are not local Memory/Pursuit graph items merely because they live in the same root.
+Operational or supporting files such as `corrections.md`, shared-view metadata, generated imports, and share metadata are not local Memory/Pursuit graph items merely because they live in the same root.
 
 Both graph roots remain useful documents rather than routing-only indexes.

@@ -147,7 +147,7 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(profile.root, Path(tempdir) / "default-profiles" / "alpha")
         self.assertTrue(memory_exists)
         self.assertTrue(pursuits_exists)
-        self.assertTrue(insight_exists)
+        self.assertFalse(insight_exists)
         self.assertEqual(runtime_gitignore, "*\n")
         self.assertEqual(
             gitignore,
@@ -167,8 +167,6 @@ class ProfileTests(unittest.TestCase):
             "!shared_views/*/recipe.toml\n"
             "!shared_views/*/question.toml\n"
             "!shared_views/*/.gitignore\n"
-            "!insight_logs/\n"
-            "!insight_logs/*.md\n"
             "!learning/\n"
             "!learning/**\n"
         )
@@ -203,7 +201,6 @@ class ProfileTests(unittest.TestCase):
             existing.mkdir()
             (existing / "MEMORY.md").write_text("# Memory\n", encoding="utf-8")
             (existing / "PURSUITS.md").write_text("# Pursuits\n", encoding="utf-8")
-            (existing / "insight_logs").mkdir()
             subprocess.run(["git", "init", "-q"], cwd=existing, check=True)
             subprocess.run(["git", "config", "user.name", "Existing User"], cwd=existing, check=True)
             subprocess.run(["git", "config", "user.email", "existing@example.com"], cwd=existing, check=True)
@@ -242,7 +239,6 @@ class ProfileTests(unittest.TestCase):
                 root.mkdir()
                 (root / "MEMORY.md").write_text("# Memory\n", encoding="utf-8")
                 (root / "PURSUITS.md").write_text("# Pursuits\n", encoding="utf-8")
-                (root / "insight_logs").mkdir()
                 items.append((name, root))
 
             original_atomic = profiles_module._atomic_write_text
@@ -306,7 +302,6 @@ class ProfileTests(unittest.TestCase):
             existing = Path(tempdir) / "incomplete"
             existing.mkdir()
             (existing / "MEMORY.md").write_text("# Memory\n", encoding="utf-8")
-            (existing / "insight_logs").mkdir()
 
             with self.assertRaises(ProfileError) as caught:
                 create_profile(default_root, "incomplete", root=existing)
@@ -322,7 +317,6 @@ class ProfileTests(unittest.TestCase):
             (existing / "PURSUITS.md").write_text("# Pursuits\n", encoding="utf-8")
             extra = existing / "PURSUIT_RULES.md"
             extra.write_text("User-owned material.\n", encoding="utf-8")
-            (existing / "insight_logs").mkdir()
             create_profile(default_root, "existing", root=existing)
             self.assertEqual(extra.read_text(encoding="utf-8"), "User-owned material.\n")
 
@@ -347,9 +341,6 @@ class ProfileTests(unittest.TestCase):
                 [skills-curator.agent_cli]
                 model = "skills-model"
 
-                [insight.watch]
-                trigger_points = 25
-
                 [sync]
                 enabled = true
                 """,
@@ -363,7 +354,6 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("[retrieve.agent_cli]", config_text)
         self.assertIn("[guidance-curator.agent_cli]", config_text)
         self.assertIn("[skills-curator.agent_cli]", config_text)
-        self.assertIn("[insight.watch]", config_text)
         self.assertNotIn("[sync]", config_text)
 
     def _git(self, root: Path, *args: str) -> str:

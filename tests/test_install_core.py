@@ -168,7 +168,7 @@ class InstallCoreTests(unittest.TestCase):
                     settings.write_bytes(b"# New settings\n")
 
                 with (
-                    patch.dict(os.environ, {"CODEX_HOME": str(codex)}),
+                    patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(codex)}),
                     patch.object(installer, "_install_runtime", side_effect=None if late else edit_settings),
                     patch.object(installer, "_install_skills", side_effect=edit_settings if late else None),
                     patch.object(installer, "_ensure_memory_git"),

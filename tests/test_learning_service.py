@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 from rightmemory.assistant_write import AssistantStaleVersionError, AssistantWriteManager
 from rightmemory.config import RuntimeConfig, load_config, load_sync_config
-from rightmemory.insight_trigger import InsightTriggerStore
 from rightmemory.learning import (
     LEARNING_DOMAINS, learning_batch_candidate_ids, learning_claims, list_learning_candidates,
 )
@@ -80,7 +79,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
 
     def test_admitted_batch_remainder_stays_ready_and_later_evidence_waits_its_own_deadline(self):
         self._use_default_batch_policy()
-        initial_ids = {self._submit(f"Observation {index}", f"request-{index}") for index in range(31)}
+        initial_ids = set(self._seed_backlog(31))
         task = self.service.begin("all")
         self._finish_children(task)
         first_claim = self.service.coordinator.current_claim("all")
@@ -144,8 +143,9 @@ class LearningServiceTests(IsolatedWriteTestBase):
 
     def test_default_count_trigger_starts_one_batch_for_all_domains(self):
         self._use_default_batch_policy()
-        for index in range(15):
-            self._submit(f"Observation {index}", f"request-{index}")
+        self._seed_backlog(14)
+        self.assertFalse(self.service.notices()[0]["ready"])
+        self._submit("Threshold observation")
         notice, = self.service.notices()
         self.assertEqual(notice["domain"], "all")
         self.assertTrue(notice["ready"])
@@ -223,7 +223,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
     @contextlib.contextmanager
     def _configured_executor(self, turn, *, on_cleanup=None):
         class Executor:
-            def __init__(self, config, *, curation_mode, curation_task_id):
+            def __init__(self, config, *, curation_mode, curation_task_id, curation_scope="all"):
                 self.config = config
                 self.mode = curation_mode
                 self.task_id = curation_task_id
@@ -461,7 +461,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(notice["candidate_count"], 2)
 
     def test_update_bounds_candidate_count_and_leaves_backlog_ready(self):
-        candidate_ids = [self._submit(f"Observation {index}", f"request-{index}") for index in range(20 + 2)]
+        candidate_ids = self._seed_backlog(22)
         task = self.service.begin("all")
         self._finish_children(task)
         self.assertEqual(task["selected_candidate_count"], 20)
@@ -793,6 +793,58 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertNotEqual(calls[0], task["task_id"])
         self.assertEqual(worker.status()["failures"], {})
         self.assertFalse(list_learning_candidates(self.root))
+
+    def test_standalone_update_publishes_harness_edits_only_after_parent_review(self):
+        self._run_standalone_review(mode="update", domain="all")
+        self.assertFalse(list_learning_candidates(self.root))
+
+    def test_standalone_maintenance_publishes_scoped_edits_and_keeps_pending_evidence(self):
+        candidate = self._run_standalone_review(mode="maintain", domain="guidance")
+        self.assertEqual([item.candidate_id for item in list_learning_candidates(self.root)], [candidate])
+
+    def _run_standalone_review(self, *, mode, domain):
+        from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+        from pydantic_ai.models.function import FunctionModel
+
+        candidate = self._submit()
+        path = "learning/guidance/field.md"
+        domains = LEARNING_DOMAINS if domain == "all" else (domain,)
+
+        def build_model(config):
+            turns = []
+            if config.role == "curation-parent":
+                turns = [
+                    [ToolCallPart("run_curator", {"domain": item}) for item in domains],
+                    [ToolCallPart("validate_memory", {})],
+                    [ToolCallPart("git_add", {"paths": [path]})],
+                    [ToolCallPart("git_commit", {"message": "Save field observations"})],
+                ]
+            elif config.role == "guidance-curator":
+                turns = [
+                    [ToolCallPart("read_learning", {"source_id": f"L#candidates/{candidate}.json"})]
+                    if mode == "update" else [ToolCallPart("count_curation_tokens", {})],
+                    [ToolCallPart("create_file", {"path": path, "content": "Spring and summer"})],
+                    [ToolCallPart("edit_file", {"path": path, "replacements": [
+                        {"old_text": "Spring", "new_text": "Autumn"}, {"old_text": "summer", "new_text": "winter"},
+                    ]})],
+                ]
+
+            def respond(_messages, _info):
+                self.assertFalse((self.root / path).exists())
+                return ModelResponse(parts=turns.pop(0) if turns else [TextPart("Reviewed")])
+
+            return FunctionModel(respond)
+
+        with (
+            patch("rightmemory.config.load_config", side_effect=lambda role, memory_root: RuntimeConfig(
+                role=role, model_id="fixture", memory_root=memory_root,
+            )),
+            patch("rightmemory.runtime.build_model", side_effect=build_model),
+        ):
+            result = self.service.run(domain, mode=mode)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual((self.root / path).read_text(encoding="utf-8"), "Autumn and winter")
+        return candidate
 
     def test_configured_parent_keeps_worktree_through_cleanup_and_runner_publishes_once(self):
         self._submit()
@@ -1283,10 +1335,10 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(completed["status"], "completed")
         self.assertIn("retained", (self.root / "MEMORY.md").read_text(encoding="utf-8"))
         self.assertEqual({effect["name"]: effect["status"] for effect in completed["effects"]}, {
-            "memory-pressure": "done", "file-view-publish": "failed",
+            "file-view-publish": "failed",
         })
-        points = InsightTriggerStore(self.root).read().points
-        self.assertGreater(points, 0)
+        outbox = SemanticOperationStore(self.root).effect_state_root(completed["operation_id"], "file-view-publish")
+        self.assertTrue(outbox.is_dir())
         later = self._submit("New evidence arriving before publication recovery", "later")
         self._use_default_batch_policy()
         before = {path.relative_to(self.root): path.read_bytes() for path in (self.root / ".runtime").rglob("*") if path.is_file() and not path.is_symlink()}
@@ -1307,8 +1359,8 @@ class LearningServiceTests(IsolatedWriteTestBase):
             retried = self.service.run("all")
         self.assertEqual(retried["status"], "completed")
         self.assertTrue(all(effect["status"] == "done" for effect in retried["effects"]))
+        self.assertFalse(outbox.exists())
         self.assertEqual(retried["task_id"], task["task_id"])
-        self.assertEqual(InsightTriggerStore(self.root).read().points, points)
         self.assertEqual(self._git("rev-parse", "HEAD"), head)
         self.assertEqual([item.candidate_id for item in list_learning_candidates(self.root, domain="memory")], [later])
         notice = next(item for item in self.service.notices() if item["domain"] == "all")
@@ -1316,37 +1368,12 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(notice["candidate_count"], 1)
         installer._require_installable_tasks()
 
-    def test_lost_pressure_effect_receipt_does_not_increment_twice(self):
-        self._submit()
-        task = self.service.begin("all")
-        self._finish_children(task)
-        text = (Path(task["worktree"]) / "MEMORY.md").read_text(encoding="utf-8")
-        self._commit(task, "MEMORY.md", text + "- `retained` durable result → []\n")
-        mark = SemanticOperationStore.mark_effect
-        interrupted = []
-
-        def lose_receipt(store, operation_id, effect_name, status, **kwargs):
-            if effect_name == "memory-pressure" and status == "done" and not interrupted:
-                interrupted.append(operation_id)
-                raise OSError("effect receipt interrupted")
-            return mark(store, operation_id, effect_name, status, **kwargs)
-
-        with patch.object(SemanticOperationStore, "mark_effect", lose_receipt):
-            completed = self.service.complete(task["task_id"])
-        self.assertEqual(completed["status"], "completed")
-        points = InsightTriggerStore(self.root).read().points
-        self.assertGreater(points, 0)
-        retried = self.service.complete(task["task_id"])
-        self.assertTrue(all(effect["status"] == "done" for effect in retried["effects"]))
-        self.assertEqual(InsightTriggerStore(self.root).read().points, points)
-
-    def test_no_change_completion_does_not_add_memory_pressure(self):
+    def test_no_change_completion_still_publishes_views(self):
         self._submit()
         task = self.service.begin("all")
         self._finish_children(task)
         completed = self.service.complete(task["task_id"])
         self.assertEqual(completed["changed_paths"], [])
-        self.assertEqual(InsightTriggerStore(self.root).read().points, 0)
         self.assertEqual([effect["name"] for effect in completed["effects"]], ["file-view-publish"])
 
     def test_effect_store_failure_keeps_completed_outcome_recoverable(self):

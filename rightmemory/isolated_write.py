@@ -29,11 +29,11 @@ from .graph import (
     build_graph_manifest,
     remove_edge_targets,
 )
-from .learning import DOMAIN_ROLES, is_learning_path, is_learning_state_path, learning_write_path
+from .learning import (
+    DOMAIN_ROLES, FIXED_CORRECTION_COLLECTION_PATHS, curation_owner, is_learning_path, is_learning_state_path,
+)
 from .tools import (
     CORRECTIONS_PATH,
-    FIXED_CORRECTION_COLLECTION_PATHS,
-    INSIGHT_LOG_FILE_RE,
     SHARED_VIEW_DEFINITION_FILE_RE,
     SHARE_REGISTRY_PATH,
     SHARED_VIEW_REGISTRY_PATH,
@@ -51,7 +51,6 @@ PROTECTED_RIGHTMEMORY_PATHS = (
     CORRECTIONS_PATH,
     "learning",
 )
-INSIGHT_WRITE_PATHS = ("insight_logs/*.md",)
 LEGACY_ROOT_REFERENCE_PATHS = frozenset(
     {"PURSUIT_RULES.md", "AGENT_CORRECTION_MEMORY_RULES.md"}
 )
@@ -271,7 +270,7 @@ class IsolatedWriteSupervisor:
         *,
         operation_id: str | None = None,
         operation_input: Mapping[str, Any] | None = None,
-        effects_for_outcome: Callable[[tuple[str, ...], int], Iterable[OperationEffect]] | None = None,
+        effects: tuple[OperationEffect, ...] = (),
         prepare_effects: Callable[[str, Path], None] | None = None,
         external_finalizer: str | None = None,
         check_current: Callable[[], None] | None = None,
@@ -285,7 +284,7 @@ class IsolatedWriteSupervisor:
             return self._run_claimed(
                 run_in_worktree,
                 operation_input=operation_input,
-                effects_for_outcome=effects_for_outcome,
+                effects=effects,
                 prepare_effects=prepare_effects,
                 external_finalizer=external_finalizer,
                 check_current=check_current,
@@ -298,7 +297,7 @@ class IsolatedWriteSupervisor:
                 run_in_worktree,
                 operation_id=operation_id,
                 operation_input=operation_input,
-                effects_for_outcome=effects_for_outcome,
+                effects=effects,
                 prepare_effects=prepare_effects,
                 external_finalizer=external_finalizer,
                 check_current=check_current,
@@ -310,7 +309,7 @@ class IsolatedWriteSupervisor:
         *,
         operation_id: str | None = None,
         operation_input: Mapping[str, Any] | None = None,
-        effects_for_outcome: Callable[[tuple[str, ...], int], Iterable[OperationEffect]] | None = None,
+        effects: tuple[OperationEffect, ...] = (),
         prepare_effects: Callable[[str, Path], None] | None = None,
         external_finalizer: str | None = None,
         check_current: Callable[[], None] | None = None,
@@ -403,9 +402,6 @@ class IsolatedWriteSupervisor:
                         self._pin_operation_ref(operation_id, commits[0])
                     if prepare_effects is not None:
                         prepare_effects(operation_id, worktree)
-                    effects = () if effects_for_outcome is None else tuple(
-                        effects_for_outcome(changed_paths, len(commits))
-                    )
                     operation_store.prepare_outcome(
                         operation_id,
                         output=_output_text(output),
@@ -643,17 +639,12 @@ class IsolatedWriteSupervisor:
             shutil.copytree(source, destination, dirs_exist_ok=True)
 
     def _dirty_memory_files(self) -> list[str]:
-        status = self._git_stdout(self.memory_root, "status", "--porcelain", "--", *self._write_paths())
+        status = self._git_stdout(self.memory_root, "status", "--porcelain", "--", *PROTECTED_RIGHTMEMORY_PATHS)
         return [
             path
             for path in _porcelain_paths(status)
             if path not in LEGACY_ROOT_REFERENCE_PATHS
         ]
-
-    def _write_paths(self) -> tuple[str, ...]:
-        if self.role == "insight":
-            return (*PROTECTED_RIGHTMEMORY_PATHS, *INSIGHT_WRITE_PATHS)
-        return PROTECTED_RIGHTMEMORY_PATHS
 
     def _temp_commits(self, worktree: Path, start_head: str) -> list[str]:
         output = self._git_stdout(worktree, "rev-list", "--reverse", f"{start_head}..HEAD")
@@ -669,7 +660,7 @@ class IsolatedWriteSupervisor:
         for commit in commits:
             changed_paths = self._commit_paths(worktree, commit)
             if not changed_paths:
-                self._validate_empty_commit(worktree, commit)
+                raise RuntimeError("isolated commits must include changes")
             invalid_paths = {
                 path
                 for path in changed_paths
@@ -677,8 +668,7 @@ class IsolatedWriteSupervisor:
             }
             if invalid_paths:
                 paths = ", ".join(sorted(invalid_paths))
-                label = "non-insight paths" if self.role == "insight" else "non-memory paths"
-                raise RuntimeError(f"isolated commit touches {label}: {paths}")
+                raise RuntimeError(f"isolated commit touches non-memory paths: {paths}")
             self._validate_commit_tree(worktree, commit, set(changed_paths))
             if self.role == "pursuit-map":
                 self._validate_pursuit_memory_changes(worktree, commit, set(changed_paths))
@@ -689,8 +679,6 @@ class IsolatedWriteSupervisor:
         commits: list[str],
     ) -> None:
         self._validate_commits(worktree, commits)
-        if self.role == "insight":
-            return
         validation = MemoryTools(worktree, role=self.role).validate_memory(
             # A pre-existing sync union must not block an unrelated semantic update.
             enforce_correction_capacity=False
@@ -748,7 +736,7 @@ class IsolatedWriteSupervisor:
             path.startswith("learning/")
             or path in FIXED_CORRECTION_COLLECTION_PATHS or bool(MEMORY_SKILL_FILE_RE.fullmatch(path))
         )
-        if self.role in {"update", "pruner"} and separate_domain_path:
+        if self.role == "update" and separate_domain_path:
             return False
         if self.role in {"guidance-curator", "skills-curator"} and separate_domain_path:
             # Frozen inputs are checked separately; newly submitted evidence and
@@ -765,20 +753,11 @@ class IsolatedWriteSupervisor:
             }
             or path.startswith("learning/")
             or bool(SHARED_VIEW_DEFINITION_FILE_RE.fullmatch(path))
-            or bool(INSIGHT_LOG_FILE_RE.fullmatch(path))
         )
 
-    def _validate_empty_commit(self, worktree: Path, commit: str) -> None:
-        subject = self._git_stdout(worktree, "log", "--max-count=1", "--format=%s", commit)
-        if self.role == "pruner" and subject == "prune: checkpoint":
-            return
-        raise RuntimeError("isolated empty commits are limited to pruner `prune: checkpoint` commits")
-
     def _validate_commit_tree(self, worktree: Path, commit: str, changed_paths: set[str]) -> None:
-        required = {"MEMORY.md", "PURSUITS.md"} if self.role != "insight" else set()
+        required = {"MEMORY.md", "PURSUITS.md"}
         paths = sorted(required | changed_paths)
-        if not paths:
-            return
         # Inspect all paths in the same immutable commit with one Git process.
         output = self._git_stdout(worktree, "ls-tree", "-r", "-z", commit, "--", *paths)
         entries = {}
@@ -802,17 +781,9 @@ class IsolatedWriteSupervisor:
 
     def _is_role_write_path(self, path: str) -> bool:
         if self.role == "curation-parent":
-            return any(IsolatedWriteSupervisor(self.memory_root, role)._is_role_write_path(path)
-                       for role in DOMAIN_ROLES.values())
-        if self.role in {"guidance-curator", "skills-curator"}:
-            domain = self.role.removesuffix("-curator")
-            if is_learning_state_path(path):
-                return False
-            return learning_write_path(domain, path) or (
-                domain == "guidance" and path in FIXED_CORRECTION_COLLECTION_PATHS
-            ) or (domain == "skills" and bool(MEMORY_SKILL_FILE_RE.fullmatch(path)))
-        if self.role == "insight":
-            return bool(INSIGHT_LOG_FILE_RE.fullmatch(path))
+            return curation_owner(path) is not None
+        if self.role in DOMAIN_ROLES.values():
+            return DOMAIN_ROLES.get(curation_owner(path)) == self.role
         if self.role == "pursuit-map":
             # Memory paths also require byte-exact mechanical repair proof below.
             return self._is_graph_rightmemory_path(path)
@@ -824,15 +795,12 @@ class IsolatedWriteSupervisor:
                 or path == CORRECTIONS_PATH
                 or path in {SHARED_VIEW_REGISTRY_PATH, SHARE_REGISTRY_PATH}
                 or bool(SHARED_VIEW_DEFINITION_FILE_RE.fullmatch(path))
-                or bool(INSIGHT_LOG_FILE_RE.fullmatch(path))
                 or (
                     is_learning_path(path)
                     and not is_learning_state_path(path)
                 )
             )
-        return self.role in {"pruner", "update"} and (
-            path == "MEMORY.md" or bool(MEMORY_DETAIL_FILE_RE.fullmatch(path))
-        ) and not MEMORY_SKILL_FILE_RE.fullmatch(path)
+        return False
 
     def _is_graph_rightmemory_path(self, path: str) -> bool:
         if path in FIXED_CORRECTION_COLLECTION_PATHS:

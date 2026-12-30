@@ -5,10 +5,27 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
 
 from rightmemory.share_models import load_shares
-from rightmemory.tools import MemoryTools
+from rightmemory.standalone_harness import file_capabilities
+from rightmemory.tools import MemoryTools, READ_CHAR_LIMIT, _file_page
+
+
+def edit(tools, path, old_text, new_text):
+    """Exercise the registered editor using the role's existing read state."""
+    request = ToolCallPart("edit_file", {"path": path, "old_text": old_text, "new_text": new_text})
+    steps = iter([request, TextPart("Done")])
+
+    def respond(_messages, _info):
+        return ModelResponse(parts=[next(steps)])
+
+    agent = Agent(FunctionModel(respond), capabilities=file_capabilities(tools, None))
+    agent.run_sync("Review")
+
 
 
 class MemoryToolsTests(unittest.TestCase):
@@ -66,9 +83,6 @@ class MemoryToolsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.tools.read_file(str(outside))
 
-        with self.assertRaises(ValueError):
-            self.tools.list_files("../*.md")
-
     def test_retrieve_role_cannot_raw_read_mf_import_files(self):
         self._write_mf_package(
             "auth-api-files",
@@ -77,9 +91,7 @@ class MemoryToolsTests(unittest.TestCase):
         tools = MemoryTools(self.root, role="retrieve")
 
         with self.assertRaisesRegex(ValueError, "read_mf"):
-            tools.read(".runtime/shared_views/imports/auth-api-files/dist/MEMORY.md")
-        with self.assertRaisesRegex(ValueError, "read_mf"):
-            tools.grep("Tokens expire", ".runtime/shared_views/imports/auth-api-files")
+            tools.read_file(".runtime/shared_views/imports/auth-api-files/dist/MEMORY.md")
 
     def test_retrieve_read_skill_returns_skill_body_by_id(self):
         (self.root / "MEMORY.md").write_text("# Skills\n\n## Alpha {S#alpha}\n", encoding="utf-8")
@@ -243,226 +255,47 @@ class MemoryToolsTests(unittest.TestCase):
         tools = MemoryTools(self.root, role="update")
 
         with self.assertRaises(ValueError) as caught:
-            tools.read(".runtime/shared_views/imports/auth-api-files/dist/MEMORY.md")
+            tools.read_file(".runtime/shared_views/imports/auth-api-files/dist/MEMORY.md")
 
         self.assertIn("only readable through read_mf", str(caught.exception))
-        self.assertEqual(tools.list_files(".runtime/shared_views/imports/**/*.md"), [])
-        self.assertNotIn(".runtime/shared_views/imports", "\n".join(tools.glob("**/*.md")))
-        self.assertEqual(tools.grep("External", glob=".runtime/shared_views/imports/**/*.md"), "no matches")
-        with self.assertRaises(ValueError) as grep_error:
-            tools.grep("External", ".runtime/shared_views/imports/auth-api-files")
-        self.assertIn("only readable through read_mf", str(grep_error.exception))
 
-    def test_read_file_truncates_large_full_reads(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_text("\n".join(f"line {index}" for index in range(250)), encoding="utf-8")
+    def test_pages_reassemble_multibyte_lines_without_omissions_or_duplication(self):
+        lines = ["雪" * 4300, "h" * (2 * READ_CHAR_LIMIT + 53), "tail", "", "end"]
+        text = "\r\n".join(lines)
+        rebuilt = [""] * len(lines)
+        position = (1, 1)
+        visited = set()
+        while position:
+            self.assertNotIn(position, visited)
+            visited.add(position)
+            offset, column = position
+            page, position = _file_page(text, offset, 2, column)
+            self.assertLessEqual(len(page), 2)
+            self.assertLessEqual(len("\n".join(page)), READ_CHAR_LIMIT)
+            for i, fragment in enumerate(page, offset - 1):
+                rebuilt[i] += fragment
+        self.assertEqual(rebuilt, lines)
 
-        result = self.tools.read_file("MEMORY.md")
+    def test_configuration_and_runtime_files_are_outside_generic_document_access(self):
+        for name in ("rightmemory.toml", ".git/config", ".runtime/session.json"):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"internal")
+            for role in ("sync-reconciler", "shared-view-builder"):
+                with self.subTest(role=role, name=name), self.assertRaises(ValueError):
+                    MemoryTools(self.root, role).read_file(name)
 
-        self.assertIn("1: line 0", result)
-        self.assertIn("200: line 199", result)
-        self.assertIn("[truncated: showing lines 1-200 of 250", result)
-        self.assertEqual(
-            self.tools.read_file("MEMORY.md", start_line=10, end_line=12),
-            "10: line 9\n11: line 10\n12: line 11",
-        )
-
-    def test_read_around_returns_context_window(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_text("\n".join(f"line {index}" for index in range(10)), encoding="utf-8")
-
-        self.assertEqual(
-            self.tools.read_around("MEMORY.md", line_number=5, context_lines=2),
-            "3: line 2\n4: line 3\n5: line 4\n6: line 5\n7: line 6",
-        )
-
-    def test_search_files_returns_matches_with_context(self):
-        (self.root / "MEMORY.md").write_text(
-            "# Domain {#domain}\n\n"
-            "- `alpha` stores model config → [rel:beta]\n"
-            "- `beta` stores runtime notes → [rel:alpha]\n",
-            encoding="utf-8",
-        )
-        (self.root / "MEMORY_extra.md").write_text("- `gamma` unrelated\n", encoding="utf-8")
-
-        result = self.tools.search_files("runtime", context_lines=1)
-
-        self.assertIn("MEMORY.md:4 match", result)
-        self.assertIn("3: - `alpha` stores model config", result)
-        self.assertIn("4: - `beta` stores runtime notes", result)
-
-    def test_claude_shaped_read_grep_and_glob_tools(self):
-        (self.root / "MEMORY.md").write_text(
-            "# Domain {#domain}\n\n"
-            "- `alpha` stores model config → [rel:beta]\n"
-            "- `beta` stores runtime notes → [rel:alpha]\n",
-            encoding="utf-8",
-        )
-        (self.root / "MEMORY_extra.md").write_text("- `gamma` unrelated\n", encoding="utf-8")
-
-        self.assertEqual(set(self.tools.glob("MEMORY*.md")), {"MEMORY.md", "MEMORY_extra.md"})
-        self.assertEqual(
-            self.tools.read("MEMORY.md", offset=3, limit=2),
-            "3: - `alpha` stores model config → [rel:beta]\n4: - `beta` stores runtime notes → [rel:alpha]",
-        )
-
-        result = self.tools.grep(r"runtime\s+notes", context_lines=1)
-
-        self.assertIn("MEMORY.md:4 match", result)
-        self.assertIn("3: - `alpha` stores model config", result)
-
-    def test_read_command_cat_and_sed_satisfy_edit_read_gate(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_bytes(b"alpha\nbeta\ngamma\n")
-
-        self.assertEqual(self.tools.read_command("sed -n '2,3p' MEMORY.md"), "beta\ngamma\n")
-        result = self.tools.edit_file("MEMORY.md", "beta\ngamma\n", "BETA\ngamma\n")
-
-        self.assertEqual(result, "edited MEMORY.md: replaced 1 occurrence")
-        self.assertEqual(memory.read_text(encoding="utf-8"), "alpha\nBETA\ngamma\n")
-
-        self.assertEqual(self.tools.read_command("cat MEMORY.md"), "alpha\nBETA\ngamma\n")
-
-    def test_read_command_rejects_shell_operators(self):
-        (self.root / "MEMORY.md").write_text("alpha\n", encoding="utf-8")
-
-        with self.assertRaises(ValueError) as caught:
-            self.tools.read_command("cat MEMORY.md > copy.md")
-
-        self.assertIn("does not support shell operators", str(caught.exception))
-
-    def test_read_command_restricts_git_diff_forms(self):
-        self._git("init")
-        (self.root / "MEMORY.md").write_text("alpha\n", encoding="utf-8")
-
-        with self.assertRaises(ValueError) as caught:
-            self.tools.read_command("git diff --output diff.txt")
-
-        self.assertIn("supported git diff form", str(caught.exception))
-
-    @unittest.skipIf(shutil.which("rg") is None, "rg is not installed")
-    def test_read_command_runs_ripgrep_read_only(self):
-        (self.root / "MEMORY.md").write_text("alpha\nbeta\n", encoding="utf-8")
-
-        self.assertEqual(self.tools.read_command("rg beta MEMORY.md"), "MEMORY.md:beta")
-
-    def test_ripgrep_uses_native_path_separator_without_rewriting_match_text(self):
-        (self.root / "MEMORY.md").write_text("memory\n", encoding="utf-8")
-        completed = subprocess.CompletedProcess(
-            ["rg"],
-            0,
-            stdout="MEMORY.md:C:\\memory\\value\n",
-            stderr="",
-        )
-
-        with patch("rightmemory.tools.subprocess.run", return_value=completed) as run:
-            output = self.tools.read_command("rg memory MEMORY.md")
-
-        self.assertEqual(output, "MEMORY.md:C:\\memory\\value")
-        self.assertIn("--path-separator=/", run.call_args.args[0])
-
-    @unittest.skipIf(shutil.which("rg") is None, "rg is not installed")
-    def test_read_command_expands_ripgrep_path_globs_without_shell(self):
-        (self.root / "MEMORY.md").write_text("alpha\nbeta\n", encoding="utf-8")
-        (self.root / "MEMORY_extra.md").write_text("beta detail\n", encoding="utf-8")
-        (self.root / "NOTES.md").write_text("beta notes\n", encoding="utf-8")
-
-        self.assertEqual(
-            set(self.tools.read_command("rg beta MEMORY*.md").splitlines()),
-            {"MEMORY.md:beta", "MEMORY_extra.md:beta detail"},
-        )
-
-    @unittest.skipIf(shutil.which("rg") is None, "rg is not installed")
-    def test_read_command_preserves_ripgrep_iglob_filter_values(self):
-        (self.root / "MEMORY.md").write_text("alpha\n", encoding="utf-8")
-        (self.root / "MEMORY_extra.md").write_text("beta\n", encoding="utf-8")
-        (self.root / "NOTES.md").write_text("gamma\n", encoding="utf-8")
-
-        self.assertEqual(
-            set(self.tools.read_command("rg --files --iglob MEMORY*.md").splitlines()),
-            {"MEMORY.md", "MEMORY_extra.md"},
-        )
-
-    @unittest.skipIf(shutil.which("rg") is None, "rg is not installed")
-    def test_read_command_unmatched_ripgrep_path_glob_returns_no_matches(self):
-        (self.root / "MEMORY.md").write_text("beta\n", encoding="utf-8")
-
-        self.assertEqual(self.tools.read_command("rg beta MEMORY_*.md"), "no matches")
-
-    def test_outline_file_returns_heading_map(self):
-        (self.root / "MEMORY.md").write_text(
-            "# Domain {#domain}\n\n"
-            "## Project {#project} → [rel:domain]\n\n"
-            "### Topic\n",
-            encoding="utf-8",
-        )
-
-        self.assertEqual(
-            self.tools.outline_file("MEMORY.md"),
-            "1: # Domain {#domain}\n3:   ## Project {#project} → [rel:domain]\n5:     ### Topic",
-        )
-
-    def test_edit_file_changes_requested_region(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_bytes(b"alpha\nbeta\ngamma\n")
-        self.tools.read_file("MEMORY.md")
-
-        result = self.tools.edit_file("MEMORY.md", "alpha\nbeta\ngamma\n", "alpha\nBETA\ngamma\n")
-
-        self.assertEqual(result, "edited MEMORY.md: replaced 1 occurrence")
-        self.assertEqual(memory.read_text(encoding="utf-8"), "alpha\nBETA\ngamma\n")
-
-    def test_edit_file_requires_recent_read(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_text("alpha\nbeta\n", encoding="utf-8")
-
-        with self.assertRaises(ValueError) as caught:
-            self.tools.edit_file("MEMORY.md", "beta", "BETA")
-
-        self.assertIn("read MEMORY.md", str(caught.exception))
-
-    def test_edit_file_rejects_ambiguous_old_string(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_text("alpha\nbeta\nalpha\nbeta\n", encoding="utf-8")
-        self.tools.read_file("MEMORY.md")
-
-        with self.assertRaises(ValueError) as caught:
-            self.tools.edit_file("MEMORY.md", "alpha\nbeta\n", "ALPHA\nBETA\n")
-
-        self.assertIn("old_string matched 2 times", str(caught.exception))
-        self.assertIn("line(s) 1, 3", str(caught.exception))
-
-    def test_edit_file_replace_all_changes_multiple_matches(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_text("alpha\nbeta\nalpha\nbeta\n", encoding="utf-8")
-        self.tools.read_file("MEMORY.md")
-
-        result = self.tools.edit_file("MEMORY.md", "beta", "BETA", replace_all=True)
-
-        self.assertEqual(result, "edited MEMORY.md: replaced 2 occurrences")
-        self.assertEqual(memory.read_text(encoding="utf-8"), "alpha\nBETA\nalpha\nBETA\n")
-
-    def test_edit_file_reports_closest_match(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
-        self.tools.read_file("MEMORY.md")
-
-        with self.assertRaises(ValueError) as caught:
-            self.tools.edit_file("MEMORY.md", "alpha\nBETTA\ngamma\n", "alpha\nBETA\ngamma\n")
-
-        self.assertIn("old_string not found in MEMORY.md", str(caught.exception))
-        self.assertIn("closest inspected text", str(caught.exception))
-        self.assertIn("line 1", str(caught.exception))
-
-    def test_edit_file_normalizes_line_endings(self):
-        memory = self.root / "MEMORY.md"
-        memory.write_bytes(b"alpha\r\nbeta\r\n")
-        self.tools.read_file("MEMORY.md")
-
-        result = self.tools.edit_file("MEMORY.md", "alpha\nbeta\n", "alpha\nBETA\n")
-
-        self.assertEqual(result, "edited MEMORY.md: replaced 1 occurrence after normalizing line endings")
-        self.assertEqual(memory.read_bytes(), b"alpha\r\nBETA\r\n")
+    def test_incomplete_read_does_not_authorize_edit(self):
+        path = self.root / "MEMORY.md"
+        path.write_bytes(b"Sample")
+        with self.assertRaises(ValueError):
+            self.tools.read_file(path.name, offset=3)
+        with self.assertRaises(ValueError):
+            self.tools.edit_target(path.name)
+        path.write_bytes(b"\x00\x80")
+        self.tools.read_file(path.name)
+        with self.assertRaises(ValueError):
+            self.tools.edit_target(path.name)
 
     def test_create_delete_and_rename_file(self):
         create_result = self.tools.create_file("MEMORY_extra.md", "# Extra\n\n- `extra` note\n")
@@ -506,9 +339,9 @@ class MemoryToolsTests(unittest.TestCase):
         corrections.write_text("# RightMemory Edit Corrections\n", encoding="utf-8")
 
         normal = MemoryTools(self.root, role="update")
-        normal.read("corrections.md")
+        normal.read_file("corrections.md")
         with self.assertRaises(ValueError):
-            normal.edit_file("corrections.md", "RightMemory", "WrongMemory")
+            normal.edit_target("corrections.md")
         with self.assertRaises(ValueError):
             normal.git_add(["corrections.md"])
 
@@ -531,9 +364,9 @@ class MemoryToolsTests(unittest.TestCase):
 
         for path in ("PURSUITS.md", "PURSUIT_branch.md"):
             with self.subTest(path=path):
-                self.assertIn(contents[path].splitlines()[0], tools.read_file(path))
+                tools.read_file(path)
                 for mutate in (
-                    lambda: tools.edit_file(path, contents[path], "# Replacement\n"),
+                    lambda: tools.edit_target(path),
                     lambda: tools.delete_file(path),
                     lambda: tools.rename_file(path, "MEMORY_moved.md"),
                 ):
@@ -583,7 +416,7 @@ class MemoryToolsTests(unittest.TestCase):
         for path in paths:
             tools.create_file(path, "# Original\n")
             tools.read_file(path)
-            tools.edit_file(path, "Original", "Changed")
+            edit(tools, path, "Original", "Changed")
         tools.git_add(list(paths))
         tools.git_commit("update: maintain allowed memory")
 
@@ -609,8 +442,8 @@ class MemoryToolsTests(unittest.TestCase):
         (self.root / "corrections.md").write_text("private updater feedback\n", encoding="utf-8")
 
         with self.assertRaises(ValueError):
-            MemoryTools(self.root, role="pruner").read("corrections.md")
-        self.assertIn("private updater feedback", MemoryTools(self.root, role="update").read("corrections.md"))
+            MemoryTools(self.root, role="shared-view-builder").read_file("corrections.md")
+        MemoryTools(self.root, role="update").read_file("corrections.md")
 
     def test_only_guidance_curator_and_sync_can_modify_fixed_correction_collections(self):
         paths = (
@@ -619,78 +452,55 @@ class MemoryToolsTests(unittest.TestCase):
         )
         for path in paths:
             (self.root / path).write_text("# Curated corrections\n", encoding="utf-8")
-            for role in (None, "update", "pruner", "historian", "skills-curator"):
+            for role in (None, "update", "skills-curator"):
                 with self.subTest(path=path, role=role):
                     tools = MemoryTools(self.root, role=role)
-                    tools.read(path)
+                    tools.read_file(path)
                     with self.assertRaises(ValueError):
-                        tools.edit_file(path, "Curated", "Changed")
+                        tools.edit_target(path)
                     with self.assertRaises(ValueError):
                         tools.delete_file(path)
 
         self._git("init")
         updater = MemoryTools(self.root, role="guidance-curator")
-        updater.read(paths[0])
-        updater.edit_file(paths[0], "Curated", "Guidance-owned")
+        updater.read_file(paths[0])
+        edit(updater, paths[0], "Curated", "Guidance-owned")
         updater.git_add([paths[0]])
         self.assertIn("Guidance-owned", (self.root / paths[0]).read_text(encoding="utf-8"))
 
         reconciler = MemoryTools(self.root, role="sync-reconciler")
-        reconciler.read(paths[1])
-        reconciler.edit_file(paths[1], "Curated", "Sync-owned")
+        reconciler.read_file(paths[1])
+        edit(reconciler, paths[1], "Curated", "Sync-owned")
         reconciler.git_add([paths[1]])
         self.assertIn("Sync-owned", (self.root / paths[1]).read_text(encoding="utf-8"))
         self.assertIn(paths[0], self._git("diff", "--cached", "--name-only"))
         self.assertIn(paths[1], self._git("diff", "--cached", "--name-only"))
 
-    def test_ordinary_memory_roles_preserve_skill_backing_files(self):
-        for role in ("update", "pruner"):
-            with self.subTest(role=role):
-                ordinary = self.root / "MEMORY_research-notes.md"
-                ordinary.write_text("# Linked resource\n", encoding="utf-8")
-                skill = self.root / "MEMORY_SKILL_two-pass-review.md"
-                skill.write_text("# Existing skill\n", encoding="utf-8")
-                tools = MemoryTools(self.root, role=role)
-                tools.read(ordinary.name)
-                tools.edit_file(ordinary.name, "Linked", "Maintained")
-                tools.read(skill.name)
-                with self.assertRaises(ValueError):
-                    tools.edit_file(skill.name, "Existing", "Changed")
-                with self.assertRaises(ValueError):
-                    tools.delete_file(skill.name)
-                self.assertEqual(skill.read_text(encoding="utf-8"), "# Existing skill\n")
+    def test_memory_curator_preserves_skill_backing_files(self):
+        ordinary = self.root / "MEMORY_research-notes.md"
+        ordinary.write_text("# Linked resource\n", encoding="utf-8")
+        skill = self.root / "MEMORY_SKILL_two-pass-review.md"
+        skill.write_text("# Existing skill\n", encoding="utf-8")
+        tools = MemoryTools(self.root, role="update")
+        tools.read_file(ordinary.name)
+        edit(tools, ordinary.name, "Linked", "Maintained")
+        tools.read_file(skill.name)
+        with self.assertRaises(ValueError):
+            tools.edit_target(skill.name)
+        with self.assertRaises(ValueError):
+            tools.delete_file(skill.name)
+        self.assertEqual(skill.read_text(encoding="utf-8"), "# Existing skill\n")
 
-    def test_insight_tools_commit_only_insight_logs(self):
-        self._git("init")
-        self._git("config", "user.email", "test@example.com")
-        self._git("config", "user.name", "Test User")
-        (self.root / "MEMORY.md").write_text("# Domain\n", encoding="utf-8")
-        (self.root / "insight_logs").mkdir()
-        (self.root / "insight_logs" / "2026-05-30-143012.md").write_text("# Insight\n", encoding="utf-8")
-        tools = MemoryTools(self.root, role="insight")
-
-        result = tools.git_add(["insight_logs/2026-05-30-143012.md"])
-
-        self.assertEqual(result, "staged: insight_logs/2026-05-30-143012.md")
-        with self.assertRaisesRegex(ValueError, r"insight_logs/\*\.md"):
-            tools.git_add(["MEMORY.md"])
-
-    def test_pruner_tools_reject_unrelated_logs(self):
+    def test_update_tools_reject_unrelated_logs(self):
         self._git("init")
         (self.root / "unrelated_logs").mkdir()
         (self.root / "unrelated_logs" / "2026-05-30.md").write_text("# Unrelated log\n", encoding="utf-8")
-        tools = MemoryTools(self.root, role="pruner")
+        tools = MemoryTools(self.root, role="update")
 
         with self.assertRaises(ValueError):
             tools.git_add(["unrelated_logs/2026-05-30.md"])
 
-    def test_insight_create_file_rejects_active_memory(self):
-        tools = MemoryTools(self.root, role="insight")
-
-        with self.assertRaisesRegex(ValueError, r"can only write insight_logs/\*\.md"):
-            tools.create_file("MEMORY_new.md", "# New\n")
-
-    def test_sync_reconciler_can_repair_active_memory_and_insight_logs(self):
+    def test_sync_reconciler_can_repair_active_memory_but_not_archived_logs(self):
         self._git("init")
         self._git("config", "user.email", "test@example.com")
         self._git("config", "user.name", "Test User")
@@ -700,9 +510,11 @@ class MemoryToolsTests(unittest.TestCase):
         insight.write_text("# Insight\n", encoding="utf-8")
         tools = MemoryTools(self.root, role="sync-reconciler")
 
-        result = tools.git_add(["MEMORY.md", "insight_logs/2026-05-30-143012.md"])
+        with self.assertRaises(ValueError):
+            tools.git_add(["MEMORY.md", "insight_logs/2026-05-30-143012.md"])
+        result = tools.git_add(["MEMORY.md"])
 
-        self.assertEqual(result, "staged: MEMORY.md, insight_logs/2026-05-30-143012.md")
+        self.assertEqual(result, "staged: MEMORY.md")
         with self.assertRaises(ValueError):
             tools.git_add(["rightmemory.toml"])
 
@@ -714,7 +526,7 @@ class MemoryToolsTests(unittest.TestCase):
         tools.create_file("PURSUITS.md", "# Pursuits\n\n## Branch {F#branch}\n")
         tools.create_file("PURSUIT_branch.md", "# Direction {#direction}\n")
         tools.read_file("PURSUIT_branch.md")
-        tools.edit_file("PURSUIT_branch.md", "Direction", "Shared direction")
+        edit(tools, "PURSUIT_branch.md", "Direction", "Shared direction")
         tools.git_add(["PURSUITS.md", "PURSUIT_branch.md"])
         tools.git_commit("sync: reconcile human pursuit changes")
 
@@ -727,13 +539,13 @@ class MemoryToolsTests(unittest.TestCase):
         registry.write_text('[connections.alice-auth-api]\ntype = "file"\nref = "rightmemory://mf/old"\n', encoding="utf-8")
         tools = MemoryTools(self.root, role="sync-reconciler")
         tools.read_file("shared_views.toml")
-        edit_result = tools.edit_file(
-            "shared_views.toml",
+        edit(
+            tools, "shared_views.toml",
             'ref = "rightmemory://mf/old"',
             'ref = "rightmemory://mf/new"',
         )
         add_result = tools.git_add(["shared_views.toml"])
-        self.assertEqual(edit_result, "edited shared_views.toml: replaced 1 occurrence")
+        self.assertIn("rightmemory://mf/new", registry.read_text(encoding="utf-8"))
         self.assertEqual(add_result, "staged: shared_views.toml")
 
     def test_sync_reconciler_can_repair_share_registry(self):
@@ -745,13 +557,13 @@ class MemoryToolsTests(unittest.TestCase):
         )
         tools = MemoryTools(self.root, role="sync-reconciler")
         tools.read_file("shares.toml")
-        edit_result = tools.edit_file(
-            "shares.toml",
+        edit(
+            tools, "shares.toml",
             'title = "Old Auth API"',
             'title = "Auth API"',
         )
         add_result = tools.git_add(["shares.toml"])
-        self.assertEqual(edit_result, "edited shares.toml: replaced 1 occurrence")
+        self.assertIn('title = "Auth API"', registry.read_text(encoding="utf-8"))
         self.assertEqual(add_result, "staged: shares.toml")
 
     def test_sync_reconciler_can_repair_shared_view_definition_source(self):
@@ -762,10 +574,10 @@ class MemoryToolsTests(unittest.TestCase):
         tools = MemoryTools(self.root, role="sync-reconciler")
 
         tools.read_file("shared_views/alice-auth-api/view.md")
-        edit_result = tools.edit_file("shared_views/alice-auth-api/view.md", "# Old Title", "# Alice Auth API")
+        edit(tools, "shared_views/alice-auth-api/view.md", "# Old Title", "# Alice Auth API")
         add_result = tools.git_add(["shared_views/alice-auth-api/view.md"])
 
-        self.assertEqual(edit_result, "edited shared_views/alice-auth-api/view.md: replaced 1 occurrence")
+        self.assertEqual((view_dir / "view.md").read_text(encoding="utf-8"), "# Alice Auth API\n")
         self.assertEqual(add_result, "staged: shared_views/alice-auth-api/view.md")
 
     def test_shared_view_builder_tool_creates_canonical_file_recipe(self):
@@ -905,70 +717,6 @@ class MemoryToolsTests(unittest.TestCase):
         self.assertIn("failed:", result)
         self.assertIn("file view source is invalid", result)
 
-    def test_insight_read_tools_are_limited_to_active_memory_and_insight_logs(self):
-        (self.root / "MEMORY.md").write_text("# Domain\n\nmemory beta\n", encoding="utf-8")
-        (self.root / "MEMORY_detail.md").write_text("# Detail\n", encoding="utf-8")
-        insight = self.root / "insight_logs" / "2026-05-30-143012.md"
-        insight.parent.mkdir()
-        insight.write_text("# Insight\n\nreflection beta\n", encoding="utf-8")
-        unrelated = self.root / "unrelated_logs" / "2026-05-30.md"
-        unrelated.parent.mkdir()
-        unrelated.write_text("# Unrelated log\n\nsecret beta\n", encoding="utf-8")
-        runtime = self.root / ".runtime" / "state.json"
-        runtime.parent.mkdir()
-        runtime.write_text('{"secret":"beta"}\n', encoding="utf-8")
-        (self.root / "rightmemory.toml").write_text("secret = 'beta'\n", encoding="utf-8")
-        tools = MemoryTools(self.root, role="insight")
-
-        self.assertEqual(
-            set(tools.glob("**/*")),
-            {"MEMORY.md", "MEMORY_detail.md", "insight_logs/2026-05-30-143012.md"},
-        )
-        self.assertIn("MEMORY.md:3: memory beta", tools.grep("beta", glob="**/*.md"))
-        self.assertIn("insight_logs/2026-05-30-143012.md:3: reflection beta", tools.grep("reflection", glob="**/*.md"))
-        self.assertEqual(tools.grep("secret", glob="**/*.md"), "no matches")
-        self.assertIn("reflection beta", tools.read("insight_logs/2026-05-30-143012.md"))
-        with self.assertRaisesRegex(ValueError, r"can only read MEMORY.md, MEMORY_\*\.md, or insight_logs/\*\.md"):
-            tools.read("rightmemory.toml")
-        with self.assertRaisesRegex(ValueError, r"can only read MEMORY.md, MEMORY_\*\.md, or insight_logs/\*\.md"):
-            tools.outline_file("unrelated_logs/2026-05-30.md")
-        with self.assertRaisesRegex(ValueError, r"can only read MEMORY.md, MEMORY_\*\.md, or insight_logs/\*\.md"):
-            tools.read_command("cat rightmemory.toml")
-
-    @unittest.skipIf(shutil.which("rg") is None, "rg is not installed")
-    def test_insight_read_command_rg_uses_limited_read_scope(self):
-        (self.root / "MEMORY.md").write_text("# Domain\n\nmemory beta\n", encoding="utf-8")
-        insight = self.root / "insight_logs" / "2026-05-30-143012.md"
-        insight.parent.mkdir()
-        insight.write_text("# Insight\n\nreflection beta\n", encoding="utf-8")
-        unrelated = self.root / "unrelated_logs" / "2026-05-30.md"
-        unrelated.parent.mkdir()
-        unrelated.write_text("# Unrelated log\n\nsecret beta\n", encoding="utf-8")
-        runtime = self.root / ".runtime" / "state.json"
-        runtime.parent.mkdir()
-        runtime.write_text('{"secret":"beta"}\n', encoding="utf-8")
-        (self.root / "rightmemory.toml").write_text("secret = 'beta'\n", encoding="utf-8")
-        tools = MemoryTools(self.root, role="insight")
-
-        files = set(tools.read_command("rg --files").splitlines())
-        self.assertEqual(files, {"MEMORY.md", "insight_logs/2026-05-30-143012.md"})
-        explicit_files = set(tools.read_command("rg --files .").splitlines())
-        self.assertEqual(explicit_files, {"MEMORY.md", "insight_logs/2026-05-30-143012.md"})
-        result = tools.read_command("rg beta")
-        self.assertIn("MEMORY.md:memory beta", result)
-        self.assertIn("insight_logs/2026-05-30-143012.md:reflection beta", result)
-        self.assertNotIn("rightmemory.toml", result)
-        self.assertNotIn(".runtime", result)
-        self.assertNotIn("unrelated_logs", result)
-        explicit_result = tools.read_command("rg beta .")
-        self.assertIn("MEMORY.md:memory beta", explicit_result)
-        self.assertIn("insight_logs/2026-05-30-143012.md:reflection beta", explicit_result)
-        self.assertNotIn("rightmemory.toml", explicit_result)
-        self.assertNotIn(".runtime", explicit_result)
-        self.assertNotIn("unrelated_logs", explicit_result)
-        with self.assertRaisesRegex(ValueError, r"can only read MEMORY.md, MEMORY_\*\.md, or insight_logs/\*\.md"):
-            tools.read_command("rg beta unrelated_logs/2026-05-30.md")
-
     def test_git_add_accepts_memory_skill_files(self):
         self._git("init")
         self._git("config", "user.email", "test@example.com")
@@ -1084,82 +832,13 @@ class MemoryToolsTests(unittest.TestCase):
         self.assertIn("memory: review codex transcript s1", log)
         self.assertIn("Durable memory updated", log)
 
-    def test_git_commit_allows_empty_prune_checkpoint(self):
-        self._git("init")
-        self._git("config", "user.email", "test@example.com")
-        self._git("config", "user.name", "Test User")
-        (self.root / "MEMORY.md").write_text("# Domain\n", encoding="utf-8")
-        self.tools.git_add(["MEMORY.md"])
-        self.tools.git_commit("memory: add domain")
-
-        result = self.tools.git_commit(
-            "prune: checkpoint",
-            body="Boundary: HEAD\n\nRemoved:\n(none)",
-            allow_empty=True,
-        )
-
-        self.assertIn("committed", result)
-        self.assertEqual(self._git("log", "-1", "--format=%s"), "prune: checkpoint")
-        self.assertEqual(self.tools.git_status(), "")
-
-    def test_git_commit_rejects_non_prune_empty_commit(self):
+    def test_git_commit_rejects_empty_commit(self):
         self._git("init")
         self._git("config", "user.email", "test@example.com")
         self._git("config", "user.name", "Test User")
 
-        with self.assertRaisesRegex(ValueError, "empty commits are limited"):
-            self.tools.git_commit("memory: empty", allow_empty=True)
-
-        with self.assertRaisesRegex(ValueError, "empty commits are limited"):
-            self.tools.git_commit("prune: expired active memory", allow_empty=True)
-
-    def test_git_log_and_show_file_read_prune_history(self):
-        self._git("init")
-        self._git("config", "user.email", "test@example.com")
-        self._git("config", "user.name", "Test User")
-        (self.root / "MEMORY.md").write_text("# Domain\n\n- `old` old value\n", encoding="utf-8")
-        self.tools.git_add(["MEMORY.md"])
-        self.tools.git_commit("memory: add old")
-        old_head = self._git("rev-parse", "HEAD")
-        self._git("commit", "--allow-empty", "-m", "memory: mentions prune", "-m", "prune: not a checkpoint")
-        self.tools.git_commit(
-            "prune: checkpoint",
-            body="Removed:\n- MEMORY.md#old | old value\n",
-            allow_empty=True,
-        )
-
-        log = self.tools.git_log()
-        shown = self.tools.git_show_file(old_head, "MEMORY.md")
-
-        self.assertIn("subject prune: checkpoint", log)
-        self.assertIn("MEMORY.md#old", log)
-        self.assertNotIn("memory: mentions prune", log)
-        self.assertIn("1: # Domain", shown)
-        self.assertIn("3: - `old` old value", shown)
-
-    def test_git_show_file_reports_file_missing_at_revision(self):
-        self._git("init")
-        self._git("config", "user.email", "test@example.com")
-        self._git("config", "user.name", "Test User")
-        (self.root / "MEMORY.md").write_text("# Domain\n", encoding="utf-8")
-        self.tools.git_add(["MEMORY.md"])
-        self.tools.git_commit("memory: add root")
-        old_head = self._git("rev-parse", "HEAD")
-        (self.root / "MEMORY_new.md").write_text("# New Domain\n", encoding="utf-8")
-        self.tools.git_add(["MEMORY_new.md"])
-        self.tools.git_commit("memory: add new detail")
-
-        shown = self.tools.git_show_file(old_head, "MEMORY_new.md")
-
-        self.assertEqual(shown, f"[file not present at revision: {old_head}:MEMORY_new.md]")
-
-    def test_git_show_file_rejects_unsafe_revision_and_path(self):
-        self._git("init")
-
-        with self.assertRaisesRegex(ValueError, "revision"):
-            self.tools.git_show_file("--help", "MEMORY.md")
-        with self.assertRaisesRegex(ValueError, "history paths"):
-            self.tools.git_show_file("HEAD", "../MEMORY.md")
+        with self.assertRaisesRegex(ValueError, "no staged changes"):
+            self.tools.git_commit("memory: empty")
 
     def test_git_commit_rejects_nul_in_subject(self):
         self._git("init")

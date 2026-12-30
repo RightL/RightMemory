@@ -15,17 +15,17 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "memory: durable operation", cwd=worktree)
             return "updated"
 
-        result = IsolatedWriteSupervisor(self.root, "pruner").run(
+        result = IsolatedWriteSupervisor(self.root, "update").run(
             callback,
-            operation_id="pruner-operation-1",
-            operation_input={"message": "prune"},
+            operation_id="update-operation-1",
+            operation_input={"message": "update"},
         )
 
-        receipt = SemanticOperationStore(self.root).read("pruner-operation-1")
+        receipt = SemanticOperationStore(self.root).read("update-operation-1")
         message = self._git("log", "-1", "--format=%B")
         self.assertEqual(result.commits_landed, 1)
-        self.assertEqual(result.operation_id, "pruner-operation-1")
-        self.assertIn("RightMemory-Operation: pruner-operation-1", message)
+        self.assertEqual(result.operation_id, "update-operation-1")
+        self.assertIn("RightMemory-Operation: update-operation-1", message)
         self.assertIsNotNone(receipt)
         self.assertEqual(receipt.phase, "committed")
         self.assertEqual(receipt.outcome.landed_commit, result.landed_commit)
@@ -52,23 +52,23 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
 
         with patch.object(SemanticOperationStore, "complete_commit", fail_once):
             with self.assertRaisesRegex(OSError, "receipt interruption"):
-                IsolatedWriteSupervisor(self.root, "pruner").run(
+                IsolatedWriteSupervisor(self.root, "update").run(
                     callback,
-                    operation_id="pruner-recovery-1",
-                    operation_input={"message": "prune"},
+                    operation_id="update-recovery-1",
+                    operation_input={"message": "update"},
                 )
 
-        recovered = IsolatedWriteSupervisor(self.root, "pruner").run(
+        recovered = IsolatedWriteSupervisor(self.root, "update").run(
             lambda _worktree: self.fail("recovery must not rerun the model"),
-            operation_id="pruner-recovery-1",
-            operation_input={"message": "prune"},
+            operation_id="update-recovery-1",
+            operation_input={"message": "update"},
         )
 
         self.assertEqual(calls, ["model"])
         self.assertEqual(recovered.output, "updated once")
         self.assertEqual((self.root / "MEMORY.md").read_text(encoding="utf-8").count("recover landed"), 1)
         self.assertEqual(
-            self._git("log", "--format=%B").count("RightMemory-Operation: pruner-recovery-1"),
+            self._git("log", "--format=%B").count("RightMemory-Operation: update-recovery-1"),
             1,
         )
 
@@ -88,19 +88,19 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
             side_effect=OSError("simulated landing interruption"),
         ):
             with self.assertRaisesRegex(OSError, "landing interruption"):
-                IsolatedWriteSupervisor(self.root, "pruner").run(
+                IsolatedWriteSupervisor(self.root, "update").run(
                     callback,
-                    operation_id="pruner-pinned-candidate-1",
-                    operation_input={"message": "prune"},
+                    operation_id="update-pinned-candidate-1",
+                    operation_input={"message": "update"},
                 )
 
         self.assertTrue(self._git("for-each-ref", "--format=%(refname)", "refs/rightmemory/operations"))
         self._git("gc", "--prune=now")
 
-        recovered = IsolatedWriteSupervisor(self.root, "pruner").run(
+        recovered = IsolatedWriteSupervisor(self.root, "update").run(
             lambda _worktree: self.fail("recovery must not rerun the model"),
-            operation_id="pruner-pinned-candidate-1",
-            operation_input={"message": "prune"},
+            operation_id="update-pinned-candidate-1",
+            operation_input={"message": "update"},
         )
 
         self.assertEqual(calls, ["model"])
@@ -123,9 +123,9 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
             side_effect=OSError("simulated landing interruption"),
         ):
             with self.assertRaisesRegex(OSError, "landing interruption"):
-                IsolatedWriteSupervisor(self.root, "pruner").run(
+                IsolatedWriteSupervisor(self.root, "update").run(
                     first_callback,
-                    operation_id="pruner-prepared-first",
+                    operation_id="update-prepared-first",
                     operation_input={"message": "first"},
                 )
 
@@ -140,13 +140,13 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "memory: second operation", cwd=worktree)
             return "second result"
 
-        second = IsolatedWriteSupervisor(self.root, "pruner").run(
+        second = IsolatedWriteSupervisor(self.root, "update").run(
             second_callback,
-            operation_id="pruner-prepared-second",
+            operation_id="update-prepared-second",
             operation_input={"message": "second"},
         )
 
-        first = SemanticOperationStore(self.root).read("pruner-prepared-first")
+        first = SemanticOperationStore(self.root).read("update-prepared-first")
         self.assertEqual(calls, ["first", "second"])
         self.assertEqual(first.phase, "committed")
         self.assertEqual(second.output, "second result")
@@ -165,23 +165,23 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
 
         with patch.object(SemanticOperationStore, "complete_no_change", fail_once):
             with self.assertRaisesRegex(OSError, "finalization interruption"):
-                IsolatedWriteSupervisor(self.root, "pruner").run(
+                IsolatedWriteSupervisor(self.root, "update").run(
                     lambda _worktree: "nothing changed",
-                    operation_id="pruner-prepared-no-change",
-                    operation_input={"message": "prune"},
+                    operation_id="update-prepared-no-change",
+                    operation_input={"message": "update"},
                 )
 
         (self.root / "direct.txt").write_text("unrelated direct change\n", encoding="utf-8")
         self._git("add", "-f", "direct.txt")
         self._git("commit", "-m", "direct: unrelated change")
 
-        recovered = IsolatedWriteSupervisor(self.root, "pruner").run(
+        recovered = IsolatedWriteSupervisor(self.root, "update").run(
             lambda _worktree: self.fail("prepared no-change recovery must not rerun the model"),
-            operation_id="pruner-prepared-no-change",
-            operation_input={"message": "prune"},
+            operation_id="update-prepared-no-change",
+            operation_input={"message": "update"},
         )
 
-        receipt = SemanticOperationStore(self.root).read("pruner-prepared-no-change")
+        receipt = SemanticOperationStore(self.root).read("update-prepared-no-change")
         self.assertEqual(recovered.landed_commit, self.initial_head)
         self.assertEqual(receipt.outcome.landed_commit, self.initial_head)
         self.assertNotEqual(self._git("rev-parse", "HEAD"), self.initial_head)
@@ -202,10 +202,10 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
             side_effect=OSError("simulated first landing interruption"),
         ):
             with self.assertRaisesRegex(OSError, "first landing interruption"):
-                IsolatedWriteSupervisor(self.root, "pruner").run(
+                IsolatedWriteSupervisor(self.root, "update").run(
                     callback,
-                    operation_id="pruner-rebased-recovery",
-                    operation_input={"message": "prune"},
+                    operation_id="update-rebased-recovery",
+                    operation_input={"message": "update"},
                 )
 
         (self.root / "direct.txt").write_text("unrelated direct change\n", encoding="utf-8")
@@ -224,73 +224,26 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
 
         with patch.object(SemanticOperationStore, "complete_commit", fail_once):
             with self.assertRaisesRegex(OSError, "receipt interruption"):
-                IsolatedWriteSupervisor(self.root, "pruner").run(
+                IsolatedWriteSupervisor(self.root, "update").run(
                     lambda _worktree: self.fail("prepared recovery must not rerun the model"),
-                    operation_id="pruner-rebased-recovery",
-                    operation_input={"message": "prune"},
+                    operation_id="update-rebased-recovery",
+                    operation_input={"message": "update"},
                 )
 
-        recovered = IsolatedWriteSupervisor(self.root, "pruner").run(
+        recovered = IsolatedWriteSupervisor(self.root, "update").run(
             lambda _worktree: self.fail("second recovery must not rerun the model"),
-            operation_id="pruner-rebased-recovery",
-            operation_input={"message": "prune"},
+            operation_id="update-rebased-recovery",
+            operation_input={"message": "update"},
         )
 
-        receipt = SemanticOperationStore(self.root).read("pruner-rebased-recovery")
+        receipt = SemanticOperationStore(self.root).read("update-rebased-recovery")
         self.assertEqual(calls, ["model"])
         self.assertEqual(recovered.output, "recovered output")
         self.assertEqual(receipt.phase, "committed")
         self.assertEqual(
-            self._git("log", "--format=%B").count("RightMemory-Operation: pruner-rebased-recovery"),
+            self._git("log", "--format=%B").count("RightMemory-Operation: update-rebased-recovery"),
             1,
         )
-
-    def test_empty_prune_checkpoint_recovers_without_rerunning(self):
-        calls = []
-
-        def callback(worktree: Path) -> str:
-            calls.append("model")
-            self._git(
-                "commit",
-                "--allow-empty",
-                "-m",
-                "prune: checkpoint",
-                "-m",
-                "Boundary: HEAD\n\nRemoved:\n(none)",
-                cwd=worktree,
-            )
-            return "checkpoint"
-
-        original_complete = SemanticOperationStore.complete_commit
-        failed = False
-
-        def fail_once(store, operation_id, landed_commit):
-            nonlocal failed
-            if not failed:
-                failed = True
-                raise OSError("simulated receipt interruption")
-            return original_complete(store, operation_id, landed_commit)
-
-        with patch.object(SemanticOperationStore, "complete_commit", fail_once):
-            with self.assertRaisesRegex(OSError, "receipt interruption"):
-                IsolatedWriteSupervisor(self.root, "pruner").run(
-                    callback,
-                    operation_id="pruner-empty-recovery-1",
-                    operation_input={"kind": "prune"},
-                )
-
-        recovered = IsolatedWriteSupervisor(self.root, "pruner").run(
-            lambda _worktree: self.fail("recovery must not rerun the model"),
-            operation_id="pruner-empty-recovery-1",
-            operation_input={"kind": "prune"},
-        )
-
-        self.assertEqual(calls, ["model"])
-        self.assertEqual(recovered.output, "checkpoint")
-        self.assertEqual(recovered.commits_landed, 1)
-        self.assertEqual(self._git("log", "-1", "--format=%s"), "prune: checkpoint")
-        self.assertEqual(self._git("status", "--short"), "")
-        self._assert_isolated_cleanup()
 
     def test_tracked_operation_rebases_before_preparing_when_unrelated_head_moves(self):
         def callback(worktree: Path) -> str:
@@ -302,18 +255,18 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "direct: unrelated update")
             return "updated"
 
-        result = IsolatedWriteSupervisor(self.root, "pruner").run(
+        result = IsolatedWriteSupervisor(self.root, "update").run(
             callback,
-            operation_id="pruner-head-move-1",
-            operation_input={"message": "prune"},
+            operation_id="update-head-move-1",
+            operation_input={"message": "update"},
         )
 
-        receipt = SemanticOperationStore(self.root).read("pruner-head-move-1")
+        receipt = SemanticOperationStore(self.root).read("update-head-move-1")
         self.assertEqual(result.commits_landed, 1)
         self.assertTrue((self.root / "DIRECT.md").is_file())
         self.assertIn("isolated memory", (self.root / "MEMORY.md").read_text(encoding="utf-8"))
         self.assertEqual(receipt.phase, "committed")
-        self.assertIn("RightMemory-Operation: pruner-head-move-1", self._git("log", "-1", "--format=%B"))
+        self.assertIn("RightMemory-Operation: update-head-move-1", self._git("log", "-1", "--format=%B"))
 
     def test_tracked_operation_reruns_when_nonconflicting_semantic_state_moves(self):
         def stale_callback(worktree: Path) -> str:
@@ -328,15 +281,15 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "pursuit: direct semantic update")
             return "stale"
 
-        supervisor = IsolatedWriteSupervisor(self.root, "pruner")
+        supervisor = IsolatedWriteSupervisor(self.root, "update")
         with self.assertRaisesRegex(RuntimeError, "main semantic state changed"):
             supervisor.run(
                 stale_callback,
-                operation_id="pruner-semantic-head-move",
-                operation_input={"message": "prune"},
+                operation_id="update-semantic-head-move",
+                operation_input={"message": "update"},
             )
 
-        receipt = SemanticOperationStore(self.root).read("pruner-semantic-head-move")
+        receipt = SemanticOperationStore(self.root).read("update-semantic-head-move")
         self.assertEqual(receipt.phase, "running")
 
         def fresh_callback(worktree: Path) -> str:
@@ -347,13 +300,13 @@ class IsolatedWriteOperationRecoveryTests(IsolatedWriteTestBase):
 
         recovered = supervisor.run(
             fresh_callback,
-            operation_id="pruner-semantic-head-move",
-            operation_input={"message": "prune"},
+            operation_id="update-semantic-head-move",
+            operation_input={"message": "update"},
         )
 
         memory = (self.root / "MEMORY.md").read_text(encoding="utf-8")
         pursuit = (self.root / "PURSUITS.md").read_text(encoding="utf-8")
-        receipt = SemanticOperationStore(self.root).read("pruner-semantic-head-move")
+        receipt = SemanticOperationStore(self.root).read("update-semantic-head-move")
         self.assertEqual(recovered.output, "fresh")
         self.assertNotIn("stale isolated result", memory)
         self.assertIn("fresh isolated result", memory)

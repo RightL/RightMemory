@@ -99,20 +99,6 @@ class AgentCliCommandTests(unittest.TestCase):
             ],
         )
 
-    def test_build_claude_uses_plan_permission_for_historian(self):
-        session_id = "123e4567-e89b-12d3-a456-426614174000"
-
-        command = build_claude_command(
-            "historian",
-            AgentCliConfig(provider="claude"),
-            "prompt",
-            session_id,
-            False,
-        )
-
-        self.assertIn("--permission-mode", command)
-        self.assertIn("plan", command)
-
     def test_build_claude_resume_command_uses_auto_permission_for_write_role(self):
         session_id = "123e4567-e89b-12d3-a456-426614174000"
 
@@ -768,7 +754,7 @@ class CliAgentExecutorTests(unittest.TestCase):
             ("update", "update", None),
             ("guidance-curator", "update", None),
             ("skills-curator", "update", None),
-            ("pruner", "maintain", None),
+            ("sync-reconciler", "maintain", None),
             ("update", "maintain", "memory"),
             ("guidance-curator", "maintain", "guidance"),
             ("skills-curator", "maintain", "skills"),
@@ -1448,13 +1434,13 @@ class CliAgentExecutorTests(unittest.TestCase):
             root = Path(tempdir)
             first = CliAgentExecutor(
                 root,
-                "historian",
+                "sync-reconciler",
                 AgentCliConfig(provider="codex"),
                 codex_runner=runner,
             )
             second = CliAgentExecutor(
                 root,
-                "historian",
+                "sync-reconciler",
                 AgentCliConfig(provider="codex"),
                 codex_runner=runner,
             )
@@ -1490,7 +1476,7 @@ class CliAgentExecutorTests(unittest.TestCase):
             root = Path(tempdir)
             executor = CliAgentExecutor(
                 root,
-                "historian",
+                "sync-reconciler",
                 AgentCliConfig(provider="codex"),
                 codex_runner=runner,
             )
@@ -1511,7 +1497,7 @@ class CliAgentExecutorTests(unittest.TestCase):
             root = Path(tempdir)
             executor = CliAgentExecutor(
                 root,
-                "historian",
+                "sync-reconciler",
                 AgentCliConfig(provider="codex"),
                 codex_runner=runner,
             )

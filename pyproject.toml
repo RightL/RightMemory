@@ -30,7 +30,8 @@ classifiers = [
 dependencies = [
   "fastapi>=0.115.0",
   "mcp>=2,<3",
-  "pydantic-ai-slim[anthropic,openai]>=2.65.0,<3",
+  "pydantic-ai-slim[anthropic,openai]>=2.85.0,<3",
+  "pydantic-ai-harness>=1.1.0,<2",
   "tiktoken==0.13.0",
   "uvicorn>=0.30.0",
 ]

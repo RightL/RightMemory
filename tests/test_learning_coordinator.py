@@ -40,8 +40,7 @@ class LocalLearningCoordinatorTests(IsolatedWriteTestBase):
 
     def test_default_count_trigger_preserves_admitted_remainder_across_restart(self):
         (self.root / "rightmemory.toml").unlink()
-        for index in range(31):
-            submit_learning(self.root, "session", f"Evidence {index}.")
+        self._seed_backlog(31)
         coordinator = self._coordinator()
         result = coordinator.claim("all")
         self.assertTrue(result.claimed)
@@ -62,8 +61,7 @@ class LocalLearningCoordinatorTests(IsolatedWriteTestBase):
 
     def test_default_size_limit_continues_twelve_plus_three_and_withdraws_remainder(self):
         (self.root / "rightmemory.toml").unlink()
-        for index in range(15):
-            submit_learning(self.root, f"session-{index}", "x" * 2000)
+        self._seed_backlog(15, evidence="x" * 2000)
         coordinator = self._coordinator()
         result = coordinator.claim("all")
         self.assertEqual(len(result.candidates), 12)
@@ -423,8 +421,7 @@ class LocalLearningCoordinatorTests(IsolatedWriteTestBase):
         self.assertEqual(LearningCoordinator(SyncConfig(memory_root=self.root)).holder_id, identity)
 
     def test_configured_claims_bound_count_and_evidence_without_losing_large_first_item(self):
-        for index in range(22):
-            submit_learning(self.root, "session", f"Evidence {index}.")
+        self._seed_backlog(22)
         coordinator = self._coordinator()
         claim = coordinator.claim("all").claim
         self.assertEqual(len(claim.candidate_ids), 20)

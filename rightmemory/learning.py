@@ -18,6 +18,7 @@ from .git_storage import (
     git as _git, git_blobs, git_result as _git_result, prepare_file_addition,
     require_repository_root as _require_repository_root,
 )
+from .graph import MEMORY_DETAIL_FILE_RE, MEMORY_SKILL_FILE_RE
 from .session import MemoryWriteLock, _ensure_runtime_gitignore, _fsync_directory
 
 
@@ -25,6 +26,10 @@ LEARNING_DIRECTORY = "learning"
 LEARNING_DOMAINS = ("memory", "guidance", "skills")
 DOMAIN_ROLES = {"memory": "update", "guidance": "guidance-curator", "skills": "skills-curator"}
 CURATION_SCOPES = ("all", *LEARNING_DOMAINS)
+FIXED_CORRECTION_COLLECTION_PATHS = {
+    "MEMORY_agent-corrections-design.md",
+    "MEMORY_agent-corrections-writing.md",
+}
 _ID_RE = re.compile(r"[0-9a-f]{64}")
 _SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
@@ -424,7 +429,7 @@ def is_learning_path(relative_path: str) -> bool:
         or _is_withdrawn_path(parts)
         or _is_claim_path(parts)
         or _is_batch_path(parts)
-        or any(learning_write_path(domain, relative_path) for domain in LEARNING_DOMAINS)
+        or _learning_owner(parts) is not None
     )
 
 
@@ -482,19 +487,33 @@ def learning_evidence_sha256(root: Path) -> str:
     return _sha256(json.dumps(entries, ensure_ascii=False, separators=(",", ":")))
 
 
+def curation_owner(relative_path: str) -> str | None:
+    """The one domain that edits and budgets a document, or None for non-curated files."""
+    if relative_path in FIXED_CORRECTION_COLLECTION_PATHS:
+        return "guidance"
+    if MEMORY_SKILL_FILE_RE.fullmatch(relative_path):
+        return "skills"
+    if relative_path == "MEMORY.md" or MEMORY_DETAIL_FILE_RE.fullmatch(relative_path):
+        return "memory"
+    return _learning_owner(_path_parts(relative_path))
+
+
 def learning_write_path(domain: str, relative_path: str) -> bool:
     """Recognize curator-owned content; all candidate lifecycle files are program-owned."""
     _require_domain(domain)
-    parts = _path_parts(relative_path)
+    return _learning_owner(_path_parts(relative_path)) == domain
+
+
+def _learning_owner(parts: tuple[str, ...] | None) -> str | None:
     if parts is None or len(parts) < 3 or parts[0] != LEARNING_DIRECTORY:
-        return False
-    if domain == "guidance":
-        return parts[1] == "guidance" and parts[-1].endswith(".md")
-    if domain == "memory":
-        return False
-    return (parts[1] == "experiences" and parts[-1].endswith(".md")) or (
-        parts[1] == "skills" and len(parts) >= 4 and _SLUG_RE.fullmatch(parts[2]) is not None
-    )
+        return None
+    if parts[1] == "guidance" and parts[-1].endswith(".md"):
+        return "guidance"
+    if parts[1] == "experiences" and parts[-1].endswith(".md"):
+        return "skills"
+    if parts[1] == "skills" and len(parts) >= 4 and _SLUG_RE.fullmatch(parts[2]):
+        return "skills"
+    return None
 
 
 def _load_processed_receipts(root: Path, paths: list[Path], state: LearningState) -> None:
@@ -588,7 +607,7 @@ def _read_state(root: Path) -> LearningState:
                 if not identifiers or len(identifiers) != len(raw_ids):
                     raise ValueError("learning batch candidate ids must be non-empty and unique")
                 state.batches[data["domain"]] = identifiers
-            elif any(learning_write_path(domain, relative) for domain in LEARNING_DOMAINS):
+            elif _learning_owner(parts) is not None:
                 if path.suffix.lower() == ".md":
                     path.read_text(encoding="utf-8")
                 state.curated_files.append(path)

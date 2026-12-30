@@ -1,19 +1,15 @@
 from __future__ import annotations
 
-import json
-import math
 import os
 import re
-import shlex
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
-from .config import load_insight_watch_config, load_sync_config
-from .platform import lock_file_nonblocking, process_identity, unlock_file
+from .config import load_sync_config
+from .platform import lock_file_nonblocking, unlock_file
 from .semantic_operation import FINAL_PHASES, SemanticOperationStore
 from .sync import read_sync_state
 from .watch import MANAGED_WATCH_TARGETS, ManagedWatchStatus, _is_managed_watch_process, watch_log_path, watch_pid_path
@@ -65,19 +61,9 @@ class DashboardStatus:
     git: GitStatus
     sync: SyncStatus | None = None
     watches: list[SectionStatus] = field(default_factory=list)
-    insight: SectionStatus | None = None
     curation: SectionStatus | None = None
     operations: SectionStatus | None = None
     issues: list[str] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class _InsightTriggerSnapshot:
-    points: float = 0.0
-    updated_at: str | None = None
-    last_successful_insight_at: str | None = None
-    last_successful_insight_result: str | None = None
-    last_recovery_at: str | None = None
 
 
 def collect_git_status(memory_root: Path) -> GitStatus:
@@ -285,7 +271,7 @@ def collect_managed_watch_sections(
                 )
             )
         except Exception as exc:
-            message = f"{name}: status error: {type(exc).__name__}: {exc}"
+            message = f"{name}: watch status error: {type(exc).__name__}: {exc}"
             sections.append(SectionStatus(name=name, state=message, issue=message))
             issues.append(message)
     return sections, issues
@@ -303,37 +289,6 @@ def read_only_managed_watch_status(memory_root: Path, name: str) -> ManagedWatch
     if _watch_lock_held_read_only(memory_root, name):
         return ManagedWatchStatus(name=name, state="external", pid=None, log_path=log_path)
     return ManagedWatchStatus(name=name, state="stopped", pid=None, log_path=log_path)
-
-
-def collect_insight_section(
-    memory_root: Path,
-    *,
-    trigger_reader: Callable[[Path], object] | None = None,
-    config_loader: Callable[[], object] = load_insight_watch_config,
-) -> SectionStatus:
-    if trigger_reader is None:
-        trigger_reader = _read_insight_trigger_snapshot
-    try:
-        state = trigger_reader(memory_root)
-        config = config_loader()
-        detail = (
-            f"trigger: {getattr(state, 'points')}/{getattr(config, 'trigger_points')} points\n"
-            f"check interval: {getattr(config, 'check_interval_seconds')} seconds"
-        )
-        updated_at = getattr(state, "updated_at", None)
-        if updated_at:
-            detail += f"\nupdated: {updated_at}"
-        last_result = getattr(state, "last_successful_insight_result", None)
-        if last_result:
-            detail += f"\nlast result: {last_result}"
-        last = getattr(state, "last_successful_insight_at", None)
-        return SectionStatus(name="insight", state="trigger progress", detail=detail, last=last)
-    except Exception as exc:
-        return SectionStatus(
-            name="insight",
-            state=f"error: {type(exc).__name__}: {exc}",
-            issue=f"insight trigger error: {type(exc).__name__}: {exc}",
-        )
 
 
 def collect_curation_section(memory_root: Path) -> tuple[SectionStatus, list[str]]:
@@ -440,7 +395,6 @@ def collect_status(
     *,
     sync_collector: Callable[[Path], SyncStatus] | None = None,
     watch_collector: Callable[[Path], tuple[list[SectionStatus], list[str]]] | None = None,
-    insight_collector: Callable[[Path], SectionStatus] = collect_insight_section,
     curation_collector: Callable[[Path], tuple[SectionStatus, list[str]]] = collect_curation_section,
     operation_collector: Callable[[Path], tuple[SectionStatus, list[str]]] = collect_semantic_operation_section,
 ) -> DashboardStatus:
@@ -477,15 +431,6 @@ def collect_status(
         issues.append(message)
 
     try:
-        insight = insight_collector(root)
-        if insight.issue:
-            issues.append(insight.issue)
-    except Exception as exc:
-        message = f"insight: status error: {type(exc).__name__}: {exc}"
-        insight = SectionStatus(name="insight", state=message, issue=message)
-        issues.append(message)
-
-    try:
         curation, curation_issues = curation_collector(root)
         issues.extend(curation_issues)
     except Exception as exc:
@@ -506,7 +451,6 @@ def collect_status(
         git=git,
         sync=sync,
         watches=watches,
-        insight=insight,
         curation=curation,
         operations=operations,
         issues=issues,
@@ -530,10 +474,6 @@ def format_status_dashboard(status: DashboardStatus) -> str:
     else:
         lines.append("  (none)")
 
-    if status.insight is not None:
-        lines.append("")
-        lines.append("Insight")
-        lines.extend(_format_section(status.insight))
 
     if status.curation is not None:
         lines.append("")
@@ -594,12 +534,8 @@ def _recovery_hint_for_issue(issue: str) -> str | None:
         return "sync: inspect the local branch upstream and last-fetched remote-tracking ref"
     if issue.startswith("sync: status error:"):
         return "sync: rerun `rightmemory status`; inspect Git and sync configuration if it persists"
-    if issue.startswith("insight trigger error:"):
-        return "insight: inspect `.runtime/insight/trigger-state.json`"
     if issue.startswith("managed watches: status error:"):
         return "managed watches: rerun `rightmemory status`; inspect watch state if it persists"
-    if issue.startswith("insight: status error:"):
-        return "insight: rerun `rightmemory status`; inspect insight state if it persists"
     if issue.startswith("semantic operations: status error:"):
         return "semantic operations: inspect `.runtime/operations/records/`"
     if issue.startswith("semantic effect:"):
@@ -619,7 +555,7 @@ def _watch_recovery_hint(issue: str) -> str | None:
             return f"{name}: run `rightmemory watch restart {name}`"
         if detail == "running outside manager":
             return f"{name}: stop the foreground process directly, then run `rightmemory watch start {name}`"
-        if detail.startswith("status error:"):
+        if detail.startswith("watch status error:"):
             return f"{name}: rerun `rightmemory status`; inspect watch state if it persists"
         if _looks_like_failure(detail):
             return (
@@ -739,13 +675,6 @@ def _watch_lock_held_read_only(memory_root: Path, name: str) -> bool:
     return False
 
 
-def _read_json(path: Path) -> dict[str, Any]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"JSON object expected in {path}")
-    return data
-
-
 def _last_sync_outcome(
     state: dict[str, object],
 ) -> tuple[str | None, str | None, str | None, tuple[str, ...]]:
@@ -789,52 +718,6 @@ def _sync_timestamp(value: object, field: str) -> tuple[datetime, str]:
     if parsed.utcoffset() is None:
         raise ValueError(f"sync state field {field} must include a timezone")
     return parsed, value
-
-
-def _read_insight_trigger_snapshot(memory_root: Path) -> _InsightTriggerSnapshot:
-    path = Path(memory_root) / ".runtime" / "insight" / "trigger-state.json"
-    if not path.exists():
-        return _InsightTriggerSnapshot()
-    data = _read_json(path)
-    points = data.get("points", 0.0)
-    if isinstance(points, bool) or not isinstance(points, (int, float)):
-        raise ValueError("insight trigger points must be a number")
-    points = float(points)
-    if not math.isfinite(points) or points < 0:
-        raise ValueError("insight trigger points must be a nonnegative finite number")
-    return _InsightTriggerSnapshot(
-        points=points,
-        updated_at=_optional_iso_datetime_str(data.get("updated_at"), "updated_at"),
-        last_successful_insight_at=_optional_iso_datetime_str(
-            data.get("last_successful_insight_at"),
-            "last_successful_insight_at",
-        ),
-        last_successful_insight_result=_optional_insight_result_str(
-            data.get("last_successful_insight_result"),
-            "last_successful_insight_result",
-        ),
-        last_recovery_at=_optional_iso_datetime_str(data.get("last_recovery_at"), "last_recovery_at"),
-    )
-
-
-def _optional_iso_datetime_str(value: object, field: str) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"{field} must be a string or null")
-    try:
-        datetime.fromisoformat(value)
-    except ValueError as exc:
-        raise ValueError(f"{field} must be an ISO datetime string or null") from exc
-    return value
-
-
-def _optional_insight_result_str(value: object, field: str) -> str | None:
-    if value is None:
-        return None
-    if value not in {"artifact", "noop"}:
-        raise ValueError(f"{field} must be artifact, noop, or null")
-    return value
 
 
 def _plural(word: str, count: int) -> str:

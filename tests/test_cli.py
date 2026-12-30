@@ -1,10 +1,7 @@
 import io
 import json
-import subprocess
 import tempfile
 import unittest
-from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -13,18 +10,15 @@ from rightmemory.cli import (
     _daemon_stdio_json,
     _finish_sync_repair,
     _handle_json_request,
-    _insight_watch_once,
     _run_active_sync_reconciler,
     _sleep_with_refresh_check,
     _turn_parser,
     cli_main,
     main,
 )
-from rightmemory.config import InsightWatchConfig, RuntimeConfig, SyncConfig
+from rightmemory.config import RuntimeConfig, SyncConfig
 from rightmemory.doctor import DoctorCheck
 from rightmemory.hub.store import HubStore
-from rightmemory.insight_trigger import InsightTriggerStore
-from rightmemory.isolated_write import IsolatedWriteResult
 from rightmemory.semantic_operation import OperationEffect, SemanticOperationStore
 from rightmemory.share_results import ShareOperationResult
 from rightmemory.shared_view_files import FileViewPullResult
@@ -43,14 +37,6 @@ class FakeRuntime:
         self.session_turns.append((session_id, message))
         return f"session {session_id}: {message}"
 
-    def run_cycle(self, session_id: str, operator_hint=None, *, operation_id=None) -> str:
-        self.session_turns.append((session_id, operator_hint))
-        return f"cycle {session_id}: {operator_hint}"
-
-    def run_prune_turn(self, session_id: str, pruner_config, *, operation_id=None) -> str:
-        self.session_turns.append((session_id, f"prune:{pruner_config.memory_root}"))
-        return f"prune session {session_id}: {pruner_config.memory_root}"
-
     def cleanup(self):
         pass
 
@@ -68,7 +54,6 @@ class CliEntrypointTests(unittest.TestCase):
             _sleep_with_refresh_check(60, refresh)
         sleep.assert_called_once_with(60)
 
-
     def test_cli_main_reports_expected_errors_without_traceback(self):
         stderr = io.StringIO()
 
@@ -78,7 +63,6 @@ class CliEntrypointTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(stderr.getvalue(), "error: hub request failed: HTTP 404\n")
         self.assertNotIn("Traceback", stderr.getvalue())
-
 
     def test_sync_finisher_loads_runtime_for_pending_state_without_result_id(self):
         with tempfile.TemporaryDirectory() as tempdir:
@@ -329,29 +313,14 @@ class ShareCliTests(unittest.TestCase):
         self.assertIn("joined share auth-api", stdout.getvalue())
 
 
-def _insight_watch_config(
-    memory_root: Path | None = None,
-    trigger_points: float = 150.0,
-    update_candidate_points: float = 1.0,
-    check_interval_seconds: int = 3000,
-):
-    return InsightWatchConfig(
-        memory_root=Path("/unused") if memory_root is None else memory_root,
-        trigger_points=trigger_points,
-        update_candidate_points=update_candidate_points,
-        check_interval_seconds=check_interval_seconds,
-    )
-
-
 class JsonRequestTests(unittest.TestCase):
     def test_handle_json_request(self):
         response = _handle_json_request(FakeRuntime(), {"message": "hello"})
 
         self.assertEqual(response, {"type": "assistant", "message": "handled: hello"})
 
-
     def test_automatic_writer_json_request_requires_reusable_operation_id(self):
-        runtime = FakeRuntime(type("Config", (), {"role": "pruner"})())
+        runtime = FakeRuntime(type("Config", (), {"role": "update"})())
 
         with self.assertRaisesRegex(ValueError, "require string field: operation_id"):
             _handle_json_request(runtime, {"message": "dream"})
@@ -364,7 +333,7 @@ class JsonRequestTests(unittest.TestCase):
                 calls.append((message, operation_id))
                 return "saved"
 
-        runtime = Runtime(type("Config", (), {"role": "pruner"})())
+        runtime = Runtime(type("Config", (), {"role": "update"})())
         response = _handle_json_request(
             runtime,
             {"message": "dream", "operation_id": "daemon-dream-1"},
@@ -401,25 +370,6 @@ class JsonRequestTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         self.assertEqual(roles, ["retrieve"])
-
-    def test_history_command_uses_historian_role(self):
-        roles = []
-        stdout = io.StringIO()
-
-        def fake_load_config(role, **kwargs):
-            roles.append(role)
-            return object()
-
-        with (
-            patch("rightmemory.cli.load_config", fake_load_config),
-            patch("rightmemory.cli.RightMemoryRuntime", FakeRuntime),
-            patch("sys.stdout", stdout),
-        ):
-            result = main(["history", "--session", "hist-1", "old", "context"])
-
-        self.assertEqual(result, 0)
-        self.assertEqual(roles, ["historian"])
-        self.assertIn("session hist-1: old context", stdout.getvalue())
 
     def test_main_global_profile_selects_registered_root(self):
         stdout = io.StringIO()
@@ -1229,155 +1179,8 @@ class JsonRequestTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 0)
         self.assertIn("RightMemory", stdout.getvalue())
 
-    def test_prune_command_delegates_due_check_to_pruner_runtime(self):
-        stdout = io.StringIO()
-        pruner_config = type("PrunerConfig", (), {"memory_root": Path("/memory")})()
-
-        with (
-            patch("rightmemory.cli.load_pruner_config", return_value=pruner_config),
-            patch("rightmemory.cli.load_config", return_value=object()),
-            patch("rightmemory.cli.RightMemoryRuntime", FakeRuntime),
-            patch("sys.stdout", stdout),
-        ):
-            result = main(["prune"])
-
-        self.assertEqual(result, 0)
-        self.assertEqual(stdout.getvalue().strip(), f"prune session pruner: {Path('/memory')}")
-
-    def test_prune_command_uses_requested_session(self):
-        stdout = io.StringIO()
-        pruner_config = type("PrunerConfig", (), {"memory_root": Path("/memory")})()
-        roles = []
-
-        def fake_load_config(role, **kwargs):
-            roles.append(role)
-            return object()
-
-        with (
-            patch("rightmemory.cli.load_pruner_config", return_value=pruner_config),
-            patch("rightmemory.cli.load_config", fake_load_config),
-            patch("rightmemory.cli.RightMemoryRuntime", FakeRuntime),
-            patch("sys.stdout", stdout),
-        ):
-            result = main(["prune", "--session", "prune-1"])
-
-        self.assertEqual(result, 0)
-        self.assertEqual(roles, ["pruner"])
-        self.assertIn(f"prune session prune-1: {Path('/memory')}", stdout.getvalue())
-
-    def test_prune_watch_help_does_not_load_config(self):
-        stdout = io.StringIO()
-
-        with (
-            patch("rightmemory.cli.load_config", side_effect=AssertionError("config should not load")),
-            patch("rightmemory.cli.load_pruner_config", side_effect=AssertionError("pruner config should not load")),
-            patch("sys.stdout", stdout),
-        ):
-            with self.assertRaises(SystemExit) as caught:
-                main(["prune", "watch", "--help"])
-
-        self.assertEqual(caught.exception.code, 0)
-        self.assertIn("rightmemory prune watch", stdout.getvalue())
-
-    def test_prune_watch_rejects_non_positive_interval(self):
-        with (
-            patch("rightmemory.cli.load_config", side_effect=AssertionError("config should not load")),
-            patch("rightmemory.cli.load_pruner_config", side_effect=AssertionError("pruner config should not load")),
-        ):
-            with self.assertRaises(ValueError):
-                main(["prune", "watch", "--interval", "0"])
-
-    def test_prune_watch_sleeps_until_interrupted(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            pruner_config = type("PrunerConfig", (), {"memory_root": memory_root})()
-            runtime_config = type("Config", (), {"memory_root": memory_root})()
-
-            with (
-                patch("rightmemory.cli.load_pruner_config", return_value=pruner_config),
-                patch("rightmemory.cli.load_config", return_value=runtime_config),
-                patch("rightmemory.cli.RightMemoryRuntime", FakeRuntime),
-                patch("rightmemory.cli.WATCH_REFRESH_POLL_SECONDS", 999999),
-                patch("rightmemory.cli.time.sleep", side_effect=KeyboardInterrupt) as sleep,
-                patch("sys.stdout", stdout),
-                patch("sys.stderr", stderr),
-            ):
-                result = main(["prune", "watch", "--interval", "60"])
-
-        self.assertEqual(result, 130)
-        sleep.assert_called_once_with(60)
-        self.assertIn("rightmemory prune check", stdout.getvalue())
-        self.assertIn(f"prune session pruner-watch: {memory_root}", stdout.getvalue())
-        self.assertIn("rightmemory pruner watch stopped", stderr.getvalue())
-
-    def test_prune_watch_failure_logs_and_retries(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-
-        class FailingRuntime(FakeRuntime):
-            def run_prune_turn(self, session_id: str, pruner_config, *, operation_id=None) -> str:
-                raise RuntimeError(f"boom for {session_id}")
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            pruner_config = type("PrunerConfig", (), {"memory_root": memory_root})()
-            runtime_config = type("Config", (), {"memory_root": memory_root})()
-
-            with (
-                patch("rightmemory.cli.load_pruner_config", return_value=pruner_config),
-                patch("rightmemory.cli.load_config", return_value=runtime_config),
-                patch("rightmemory.cli.RightMemoryRuntime", FailingRuntime),
-                patch("rightmemory.cli.WATCH_REFRESH_POLL_SECONDS", 999999),
-                patch("rightmemory.cli.time.sleep", side_effect=KeyboardInterrupt) as sleep,
-                patch("sys.stdout", stdout),
-                patch("sys.stderr", stderr),
-            ):
-                result = main(["prune", "watch", "--interval", "120"])
-
-        self.assertEqual(result, 130)
-        sleep.assert_called_once_with(60)
-        self.assertIn("rightmemory prune check", stdout.getvalue())
-        self.assertIn("rightmemory prune check failed: RuntimeError: boom for pruner-watch", stderr.getvalue())
-        self.assertIn("rightmemory pruner watch stopped", stderr.getvalue())
-
-    def test_prune_watch_stops_after_consecutive_failures(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        operation_ids = []
-
-        class FailingRuntime(FakeRuntime):
-            def run_prune_turn(self, session_id: str, pruner_config, *, operation_id=None) -> str:
-                operation_ids.append(operation_id)
-                raise RuntimeError(f"boom for {session_id}")
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            pruner_config = type("PrunerConfig", (), {"memory_root": memory_root})()
-            runtime_config = type("Config", (), {"memory_root": memory_root})()
-
-            with (
-                patch("rightmemory.cli.DEFAULT_WATCH_MAX_CONSECUTIVE_FAILURES", 2),
-                patch("rightmemory.cli.load_pruner_config", return_value=pruner_config),
-                patch("rightmemory.cli.load_config", return_value=runtime_config),
-                patch("rightmemory.cli.RightMemoryRuntime", FailingRuntime),
-                patch("rightmemory.cli._sleep_with_refresh_check", return_value=True) as sleep,
-                patch("sys.stdout", stdout),
-                patch("sys.stderr", stderr),
-            ):
-                result = main(["prune", "watch", "--interval", "120"])
-
-        self.assertEqual(result, 1)
-        sleep.assert_called_once()
-        self.assertEqual(len(set(operation_ids)), 1)
-        self.assertEqual(stdout.getvalue().count("rightmemory prune check"), 2)
-        self.assertIn("rightmemory pruner watch stopping after 2 consecutive failed cycles", stderr.getvalue())
-        self.assertIn("rightmemory pruner watch stopped", stderr.getvalue())
-
-    def test_main_rejects_removed_review_and_dreamer_commands(self):
-        for command in ("review", "reviewer", "dreamer"):
+    def test_main_rejects_retired_role_commands(self):
+        for command in ("review", "reviewer", "dreamer", "insight", "prune", "pruner", "history", "historian"):
             with self.subTest(command=command), patch("sys.stderr", io.StringIO()), patch(
                 "rightmemory.cli.load_config"
             ) as load:
@@ -1386,8 +1189,8 @@ class JsonRequestTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 2)
                 load.assert_not_called()
 
-    def test_watch_rejects_removed_review_and_dreamer_targets(self):
-        for target in ("review", "dreamer"):
+    def test_watch_rejects_retired_targets(self):
+        for target in ("review", "dreamer", "insight", "pruner"):
             for command in ("start", "stop", "restart", "status"):
                 with self.subTest(target=target, command=command), patch("sys.stderr", io.StringIO()):
                     with self.assertRaises(SystemExit) as raised:
@@ -1462,53 +1265,6 @@ class JsonRequestTests(unittest.TestCase):
                     main(["watch", command, "agent-cli-cleanup"])
                 self.assertEqual(raised.exception.code, 2)
 
-    def test_watch_start_starts_pruner_and_insight_managed_processes(self):
-        stdout = io.StringIO()
-
-        class FakeProcess:
-            def __init__(self, pid):
-                self.pid = pid
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            roles = []
-
-            def fake_load_config(role, **kwargs):
-                roles.append(role)
-                return type("Config", (), {"memory_root": memory_root})()
-
-            def fake_load_sync_config(**kwargs):
-                return type("SyncConfig", (), {"memory_root": memory_root, "enabled": False})()
-
-            with (
-                patch("rightmemory.cli.default_memory_root", return_value=memory_root),
-                patch("rightmemory.cli.load_config", fake_load_config),
-                patch("rightmemory.cli.load_sync_config", fake_load_sync_config),
-                patch("rightmemory.watch.IsolatedWriteSupervisor.cleanup_stale", return_value=None),
-                patch(
-                    "rightmemory.watch.subprocess.Popen",
-                    side_effect=[
-                        FakeProcess(101),
-                        FakeProcess(102),
-                    ],
-                ) as popen,
-                patch("sys.stdout", stdout),
-            ):
-                result = main(["watch", "start"])
-
-            pruner_pid = (memory_root / ".runtime" / "watch" / "pruner.pid").read_text(encoding="utf-8")
-            insight_pid = (memory_root / ".runtime" / "watch" / "insight.pid").read_text(encoding="utf-8")
-            self.assertFalse((memory_root / ".runtime" / "watch" / "agent-cli-cleanup.pid").exists())
-
-        self.assertEqual(result, 0)
-        self.assertEqual(roles, ["pruner", "insight"])
-        self.assertEqual(popen.call_count, 2)
-        self.assertEqual(pruner_pid, "101\n")
-        self.assertEqual(insight_pid, "102\n")
-        self.assertIn("pruner: running pid 101", stdout.getvalue())
-        self.assertIn("insight: running pid 102", stdout.getvalue())
-        self.assertIn("sync: disabled", stdout.getvalue())
-
     def test_watch_start_starts_sync_when_enabled(self):
         stdout = io.StringIO()
 
@@ -1519,24 +1275,15 @@ class JsonRequestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tempdir:
             memory_root = Path(tempdir)
 
-            def fake_load_config(role, **kwargs):
-                return type("Config", (), {"memory_root": memory_root})()
-
             def fake_load_sync_config(**kwargs):
                 return type("SyncConfig", (), {"memory_root": memory_root, "enabled": True})()
 
             with (
                 patch("rightmemory.cli.default_memory_root", return_value=memory_root),
-                patch("rightmemory.cli.load_config", fake_load_config),
                 patch("rightmemory.cli.load_sync_config", fake_load_sync_config),
-                patch("rightmemory.watch.IsolatedWriteSupervisor.cleanup_stale", return_value=None),
                 patch(
                     "rightmemory.watch.subprocess.Popen",
-                    side_effect=[
-                        FakeProcess(101),
-                        FakeProcess(102),
-                        FakeProcess(103),
-                    ],
+                    return_value=FakeProcess(103),
                 ) as popen,
                 patch("sys.stdout", stdout),
             ):
@@ -1545,44 +1292,29 @@ class JsonRequestTests(unittest.TestCase):
             sync_pid = (memory_root / ".runtime" / "watch" / "sync.pid").read_text(encoding="utf-8")
 
         self.assertEqual(result, 0)
-        self.assertEqual(popen.call_count, 3)
+        self.assertEqual(popen.call_count, 1)
         self.assertEqual(sync_pid, "103\n")
         self.assertIn("sync: running pid 103", stdout.getvalue())
 
     def test_watch_start_skips_sync_when_disabled(self):
         stdout = io.StringIO()
 
-        class FakeProcess:
-            def __init__(self, pid):
-                self.pid = pid
-
         with tempfile.TemporaryDirectory() as tempdir:
             memory_root = Path(tempdir)
-
-            def fake_load_config(role, **kwargs):
-                return type("Config", (), {"memory_root": memory_root})()
 
             def fake_load_sync_config(**kwargs):
                 return type("SyncConfig", (), {"memory_root": memory_root, "enabled": False})()
 
             with (
                 patch("rightmemory.cli.default_memory_root", return_value=memory_root),
-                patch("rightmemory.cli.load_config", fake_load_config),
                 patch("rightmemory.cli.load_sync_config", fake_load_sync_config),
-                patch("rightmemory.watch.IsolatedWriteSupervisor.cleanup_stale", return_value=None),
-                patch(
-                    "rightmemory.watch.subprocess.Popen",
-                    side_effect=[
-                        FakeProcess(101),
-                        FakeProcess(102),
-                    ],
-                ) as popen,
+                patch("rightmemory.watch.subprocess.Popen") as popen,
                 patch("sys.stdout", stdout),
             ):
                 result = main(["watch", "start"])
 
         self.assertEqual(result, 0)
-        self.assertEqual(popen.call_count, 2)
+        popen.assert_not_called()
         self.assertIn("sync: disabled", stdout.getvalue())
 
     def test_watch_start_passes_selected_profile_root_to_subprocess_env(self):
@@ -1606,141 +1338,26 @@ class JsonRequestTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            def fake_load_config(role, **kwargs):
-                self.assertEqual(kwargs.get("memory_root"), profile_root)
-                return type("Config", (), {"memory_root": profile_root})()
-
             def fake_load_sync_config(**kwargs):
                 self.assertEqual(kwargs.get("memory_root"), profile_root)
-                return type("SyncConfig", (), {"memory_root": profile_root, "enabled": False})()
+                return type("SyncConfig", (), {"memory_root": profile_root, "enabled": True})()
 
             with (
                 patch("rightmemory.cli.default_memory_root", return_value=default_root),
-                patch("rightmemory.cli.load_config", fake_load_config),
                 patch("rightmemory.cli.load_sync_config", fake_load_sync_config),
-                patch("rightmemory.watch.IsolatedWriteSupervisor.cleanup_stale", return_value=None),
                 patch("rightmemory.watch.subprocess.Popen", side_effect=fake_popen),
                 patch("sys.stdout", stdout),
             ):
-                result = main(["--profile", "alpha", "watch", "start", "pruner"])
+                result = main(["--profile", "alpha", "watch", "start", "sync"])
 
         self.assertEqual(result, 0)
         self.assertEqual(events[0][1], str(profile_root))
         self.assertEqual(events[0][2], str(profile_root))
-        self.assertIn("pruner: running pid 501", stdout.getvalue())
-
-    def test_watch_start_reports_failure_after_attempting_later_targets(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-
-        class FakeProcess:
-            def __init__(self, pid):
-                self.pid = pid
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            roles = []
-
-            def fake_load_config(role, **kwargs):
-                roles.append(role)
-                if role == "pruner":
-                    raise RuntimeError("pruner unavailable")
-                return type("Config", (), {"memory_root": memory_root})()
-
-            def fake_load_sync_config(**kwargs):
-                return type("SyncConfig", (), {"memory_root": memory_root, "enabled": True})()
-
-            with (
-                patch("rightmemory.cli.default_memory_root", return_value=memory_root),
-                patch("rightmemory.cli.load_config", fake_load_config),
-                patch("rightmemory.cli.load_sync_config", fake_load_sync_config),
-                patch("rightmemory.watch.IsolatedWriteSupervisor.cleanup_stale", return_value=None),
-                patch(
-                    "rightmemory.watch.subprocess.Popen",
-                    side_effect=[
-                        FakeProcess(201),
-                        FakeProcess(202),
-                    ],
-                ) as popen,
-                patch("sys.stdout", stdout),
-                patch("sys.stderr", stderr),
-            ):
-                result = main(["watch", "start"])
-
-            insight_pid = (memory_root / ".runtime" / "watch" / "insight.pid").read_text(encoding="utf-8")
-            sync_pid = (memory_root / ".runtime" / "watch" / "sync.pid").read_text(encoding="utf-8")
-
-        self.assertEqual(result, 1)
-        self.assertEqual(roles, ["pruner", "insight"])
-        self.assertEqual(popen.call_count, 2)
-        self.assertEqual(insight_pid, "201\n")
-        self.assertEqual(sync_pid, "202\n")
-        self.assertIn("pruner: error: RuntimeError: pruner unavailable", stderr.getvalue())
-        self.assertIn("insight: running pid 201", stdout.getvalue())
-        self.assertIn("sync: running pid 202", stdout.getvalue())
-
-    def test_watch_start_cleans_isolated_worktrees_for_write_targets_not_sync(self):
-        stdout = io.StringIO()
-        events = []
-
-        class FakeProcess:
-            def __init__(self, pid):
-                self.pid = pid
-
-        class FakeSupervisor:
-            def __init__(self, memory_root, role):
-                self.memory_root = memory_root
-                self.role = role
-
-            def cleanup_stale(self):
-                events.append(("cleanup", self.role))
-
-        def fake_popen(command, **_kwargs):
-            events.append(("start", command[-2]))
-            return FakeProcess(300 + len(events))
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-
-            def fake_load_config(_role, **kwargs):
-                return type("Config", (), {"memory_root": memory_root})()
-
-            def fake_load_sync_config(**kwargs):
-                return type("SyncConfig", (), {"memory_root": memory_root, "enabled": True})()
-
-            with (
-                patch("rightmemory.cli.default_memory_root", return_value=memory_root),
-                patch("rightmemory.cli.load_config", fake_load_config),
-                patch("rightmemory.cli.load_sync_config", fake_load_sync_config),
-                patch("rightmemory.watch.IsolatedWriteSupervisor", FakeSupervisor),
-                patch("rightmemory.watch.subprocess.Popen", side_effect=fake_popen),
-                patch("sys.stdout", stdout),
-            ):
-                result = main(["watch", "start"])
-
-        self.assertEqual(result, 0)
-        self.assertEqual(
-            events,
-            [
-                ("cleanup", "pruner"),
-                ("start", "prune"),
-                ("cleanup", "insight"),
-                ("start", "insight"),
-                ("start", "sync"),
-            ],
-        )
+        self.assertIn("sync: running pid 501", stdout.getvalue())
 
     def test_sync_is_a_managed_watch_target(self):
         self.assertIn("sync", MANAGED_WATCH_TARGETS)
         self.assertEqual(WATCH_COMMANDS["sync"], ("sync", "watch"))
-
-    def test_pruner_is_a_managed_watch_target(self):
-        self.assertIn("pruner", MANAGED_WATCH_TARGETS)
-        self.assertEqual(WATCH_COMMANDS["pruner"], ("prune", "watch"))
-
-    def test_insight_is_a_managed_watch_target(self):
-        self.assertIn("insight", MANAGED_WATCH_TARGETS)
-        self.assertEqual(WATCH_COMMANDS["insight"], ("insight", "watch"))
 
     def test_watch_status_reports_stopped_without_config(self):
         stdout = io.StringIO()
@@ -1754,8 +1371,6 @@ class JsonRequestTests(unittest.TestCase):
                 result = main(["watch", "status"])
 
         self.assertEqual(result, 0)
-        self.assertIn("pruner: stopped", stdout.getvalue())
-        self.assertIn("insight: stopped", stdout.getvalue())
         self.assertIn("sync: stopped", stdout.getvalue())
 
     def test_watch_process_command_prefers_proc_cmdline(self):
@@ -1895,7 +1510,7 @@ class JsonRequestTests(unittest.TestCase):
 
             with (
                 patch("rightmemory.cli.default_memory_root", return_value=Path("/default")),
-                patch("rightmemory.cli.MemoryTools") as tools,
+                patch("rightmemory.validation.MemoryTools") as tools,
                 patch("sys.stdout", new_callable=io.StringIO) as stdout,
             ):
                 result = main(["validate", "--root", str(root)])
@@ -1916,7 +1531,7 @@ class JsonRequestTests(unittest.TestCase):
             (root / "corrections.md").mkdir()
 
             with (
-                patch("rightmemory.cli.MemoryTools") as tools,
+                patch("rightmemory.validation.MemoryTools") as tools,
                 patch("sys.stdout", new_callable=io.StringIO) as stdout,
             ):
                 result = main(["validate", "--root", str(root)])
@@ -1928,17 +1543,16 @@ class JsonRequestTests(unittest.TestCase):
             stdout.getvalue(),
         )
 
-
     def test_watch_status_remains_managed_watch_process_view(self):
         stdout = io.StringIO()
         status = type(
             "WatchStatus",
             (),
             {
-                "name": "pruner",
+                "name": "sync",
                 "state": "running",
                 "pid": 123,
-                "log_path": Path("/memory/.runtime/watch/pruner.log"),
+                "log_path": Path("/memory/.runtime/watch/sync.log"),
             },
         )()
 
@@ -1947,10 +1561,10 @@ class JsonRequestTests(unittest.TestCase):
             patch("rightmemory.cli.managed_watch_status", return_value=status),
             patch("sys.stdout", stdout),
         ):
-            result = main(["watch", "status", "pruner"])
+            result = main(["watch", "status", "sync"])
 
         self.assertEqual(result, 0)
-        self.assertIn(f"pruner: running pid 123, log {Path('/memory/.runtime/watch/pruner.log')}", stdout.getvalue())
+        self.assertIn(f"sync: running pid 123, log {Path('/memory/.runtime/watch/sync.log')}", stdout.getvalue())
         self.assertNotIn("Async Update", stdout.getvalue())
 
     def test_sync_watch_help_does_not_load_config(self):
@@ -2272,7 +1886,7 @@ class JsonRequestTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tempdir:
             memory_root = Path(tempdir)
-            pid_path = memory_root / ".runtime" / "watch" / "pruner.pid"
+            pid_path = memory_root / ".runtime" / "watch" / "sync.pid"
             pid_path.parent.mkdir(parents=True)
             pid_path.write_text("123\n", encoding="utf-8")
             with (
@@ -2281,140 +1895,13 @@ class JsonRequestTests(unittest.TestCase):
                 patch("rightmemory.watch._write_pid", wraps=_write_pid) as write_pid,
                 patch("sys.stdout", stdout),
             ):
-                result = main(["watch", "stop", "pruner"])
+                result = main(["watch", "stop", "sync"])
             pid_exists = pid_path.exists()
 
         self.assertEqual(result, 0)
-        write_pid.assert_called_once_with(watch_stop_path(memory_root, "pruner"), 123)
+        write_pid.assert_called_once_with(watch_stop_path(memory_root, "sync"), 123)
         self.assertFalse(pid_exists)
-        self.assertIn("pruner: stopped pid 123", stdout.getvalue())
-
-    def test_insight_watch_once_runs_and_consumes_threshold_on_success(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        calls = []
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            InsightTriggerStore(memory_root).increment(155.0)
-            watch_config = _insight_watch_config(memory_root=memory_root, trigger_points=150.0)
-
-            def run_cycle(session_id: str, _operation_id: str) -> str:
-                calls.append(session_id)
-                return f"session {session_id}: insight"
-
-            with patch("sys.stdout", stdout), patch("sys.stderr", stderr):
-                result = _insight_watch_once(watch_config, "insight-watch", run_cycle)
-            trigger = InsightTriggerStore(memory_root).read()
-
-        self.assertEqual(result, "succeeded")
-        self.assertEqual(calls, ["insight-watch"])
-        self.assertEqual(trigger.points, 5.0)
-        self.assertIsNotNone(trigger.last_successful_insight_at)
-        self.assertEqual(trigger.last_successful_insight_result, "noop")
-        self.assertIn("rightmemory insight cycle", stdout.getvalue())
-        self.assertIn("session insight-watch: insight", stdout.getvalue())
-        self.assertEqual(stderr.getvalue(), "")
-
-    def test_insight_watch_once_records_artifact_result_when_log_changes(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            InsightTriggerStore(memory_root).increment(155.0)
-            watch_config = _insight_watch_config(memory_root=memory_root, trigger_points=150.0)
-
-            def run_cycle(session_id: str, _operation_id: str) -> str:
-                insight = memory_root / "insight_logs" / "2026-05-30-143012.md"
-                insight.parent.mkdir()
-                insight.write_text(f"# Insight\n\n{session_id}\n", encoding="utf-8")
-                return f"session {session_id}: insight"
-
-            with patch("sys.stdout", stdout), patch("sys.stderr", stderr):
-                result = _insight_watch_once(watch_config, "insight-watch", run_cycle)
-            trigger = InsightTriggerStore(memory_root).read()
-
-        self.assertEqual(result, "succeeded")
-        self.assertEqual(trigger.points, 5.0)
-        self.assertEqual(trigger.last_successful_insight_result, "artifact")
-        self.assertEqual(stderr.getvalue(), "")
-
-    def test_insight_watch_once_recovers_artifact_result_from_terminal_receipt(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            trigger_store = InsightTriggerStore(memory_root)
-            trigger_store.increment(155.0)
-            operation_id = trigger_store.claim_operation(150.0)
-            self.assertIsNotNone(operation_id)
-
-            insight_path = memory_root / "insight_logs" / "2026-05-30-143012.md"
-            insight_path.parent.mkdir()
-            insight_path.write_text("# Recovered insight\n", encoding="utf-8")
-            operation_store = SemanticOperationStore(memory_root)
-            operation_store.begin(operation_id, {"role": "insight"})
-            operation_store.prepare_outcome(
-                operation_id,
-                output="recovered insight",
-                start_commit="base123",
-                changed_paths=("insight_logs/2026-05-30-143012.md",),
-            )
-            operation_store.complete_commit(operation_id, "tip456")
-            watch_config = _insight_watch_config(memory_root=memory_root, trigger_points=150.0)
-
-            with patch("sys.stdout", stdout), patch("sys.stderr", stderr):
-                result = _insight_watch_once(
-                    watch_config,
-                    "insight-watch",
-                    lambda _session_id, received_id: f"recovered {received_id}",
-                )
-            trigger = trigger_store.read()
-
-        self.assertEqual(result, "succeeded")
-        self.assertEqual(trigger.last_successful_insight_result, "artifact")
-        self.assertEqual(stderr.getvalue(), "")
-
-    def test_insight_watch_cli_uses_cycle_entry_point(self):
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        calls = []
-
-        class RecordingRuntime(FakeRuntime):
-            def run_cycle(self, session_id: str, operator_hint=None, *, operation_id=None) -> str:
-                calls.append((session_id, operator_hint))
-                return f"cycle {session_id}: {operator_hint}"
-
-        with tempfile.TemporaryDirectory() as tempdir:
-            memory_root = Path(tempdir)
-            InsightTriggerStore(memory_root).increment(151.0)
-            runtime_config = type("Config", (), {"memory_root": memory_root})()
-            watch_config = _insight_watch_config(memory_root=memory_root, trigger_points=150.0, check_interval_seconds=9)
-            with (
-                patch("rightmemory.cli.load_insight_watch_config", return_value=watch_config),
-                patch("rightmemory.cli.load_config", return_value=runtime_config),
-                patch("rightmemory.cli.RightMemoryRuntime", RecordingRuntime),
-                patch("rightmemory.cli.WATCH_REFRESH_POLL_SECONDS", 999999),
-                patch("rightmemory.cli.time.sleep", side_effect=KeyboardInterrupt) as sleep,
-                patch("sys.stdout", stdout),
-                patch("sys.stderr", stderr),
-            ):
-                result = main(["insight", "watch"])
-            trigger = InsightTriggerStore(memory_root).read()
-
-        self.assertEqual(result, 130)
-        self.assertEqual(calls, [("insight-watch", None)])
-        self.assertEqual(trigger.points, 1.0)
-        sleep.assert_called_once_with(9)
-        self.assertIn("rightmemory insight cycle", stdout.getvalue())
-        self.assertIn("rightmemory insight watch stopped", stderr.getvalue())
-
-    def test_role_watch_is_supported_for_insight_role(self):
-        with patch("rightmemory.cli.load_config", side_effect=AssertionError("config should not load")):
-            with self.assertRaises(ValueError):
-                main(["retrieve", "watch"])
+        self.assertIn("sync: stopped pid 123", stdout.getvalue())
 
     def test_main_runs_one_shot_session_turn(self):
         roles = []
@@ -2467,7 +1954,6 @@ class JsonRequestTests(unittest.TestCase):
         self.assertIn("attach current forms of previously returned content", help_text)
         self.assertIn("this call's retrieval context", help_text)
 
-
     def test_main_cleans_up_after_one_shot_session_turn(self):
         cleaned = []
 
@@ -2484,7 +1970,6 @@ class JsonRequestTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         self.assertEqual(cleaned, [True])
-
 
     def test_subcommand_help_does_not_load_config(self):
         stdout = io.StringIO()

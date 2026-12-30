@@ -242,17 +242,6 @@ def create_web_app(memory_root: Path) -> FastAPI:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_detail("memory file not found"))
         return ok_response("memory file loaded", data)
 
-    @app.get("/api/insights")
-    async def insights(service=Depends(current_service)):
-        return ok_response("insights loaded", service.insights())
-
-    @app.get("/api/insights/{insight_id}")
-    async def insight(insight_id: str, service=Depends(current_service)):
-        data = service.insight(insight_id)
-        if data is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=error_detail("insight not found"))
-        return ok_response("insight loaded", data)
-
     @app.get("/api/logs")
     async def logs(service=Depends(current_service)):
         return ok_response("logs loaded", service.logs())

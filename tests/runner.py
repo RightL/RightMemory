@@ -23,35 +23,41 @@ DEFAULT_JOBS = min(24, os.cpu_count() or 1)
 SERIAL_MODULES = {"tests.test_windows_process_integration"}
 # These modules own independent fixtures for each test method.
 INDEPENDENT_TEST_MODULES = {
+    "tests.test_assistant_write": 3,
     "tests.test_config": 4,
-    "tests.test_tools": 4,
-    "tests.test_guidance": 4,
-    "tests.test_status": 4,
-    "tests.test_shares": 4,
+    "tests.test_curation_cli": 2,
+    "tests.test_curation_history": 2,
     "tests.test_isolated_write_candidate_validation": 4,
     "tests.test_isolated_write_execution": 4,
-    "tests.test_sync_publication": 4,
-    "tests.test_sync_preflight": 4,
-    "tests.test_pursuit_store": 24,
+    "tests.test_isolated_write_operation_recovery": 2,
+    "tests.test_learning": 3,
+    "tests.test_learning_coordinator": 6,
+    "tests.test_learning_service": 10,
+    "tests.test_learning_sync": 4,
+    "tests.test_native_sync": 4,
+    "tests.test_pursuit_store": 10,
     "tests.test_pursuit_web": 6,
+    "tests.test_shares": 4,
+    "tests.test_status": 4,
+    "tests.test_sync_commands": 2,
+    "tests.test_sync_preflight": 4,
+    "tests.test_sync_publication": 4,
+    "tests.test_tools": 4,
 }
-# Measured long integration cases go first so a late history operation does not
-# leave the rest of the machine idle at the end of the run.
+# Start long integration cases early so other workers stay busy while they run.
 LONG_RUNNING_CASES = (
     "test_undo_redo_cross_batch_boundaries_preserves_action_order",
     "test_all_operations_validate_and_leave_the_root_clean",
     "test_operational_commit_does_not_interrupt_pending_actions_or_history",
     "test_pending_create_parent_child_rename_move_and_history_keep_ids",
-    "test_retry_manual_recovers_ambiguous_push_success",
+    "test_worker_recovers_publication_before_retrying_the_next_batch",
     "test_delete_undo_redo_restore_exact_edges_focus_and_bytes",
     "test_pending_delete_restores_subtree_backing_files_edges_focus_and_bytes",
-    "test_expired_lease_takeover_fences_the_old_token",
     "test_unrelated_memory_commit_is_preserved_through_checkpoint_and_undo",
     "test_delete_undo_restores_executable_backing_file_mode",
     "test_undo_and_redo_add_commits_in_the_same_session",
     "test_rename_many_history_returns_ordered_id_remaps_in_both_directions",
     "test_flush_batches_distinct_actions_and_next_edit_makes_another_commit",
-    "test_finalization_preserves_candidates_published_after_the_claim",
     "test_multiple_undo_redo_use_new_commits_without_rewriting_history",
 )
 TERMINATE_GRACE_SECONDS = 3.0

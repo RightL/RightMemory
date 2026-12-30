@@ -417,9 +417,12 @@ class LearningService:
                 config, memory_root=task.worktree, state_root=self.memory_root,
                 fresh_provider_session=True, sync=replace(config.sync, enabled=False),
             )
-            runtime = RightMemoryRuntime(config, curation_mode=task.input_data["mode"], curation_task_id=task_id)
+            runtime = RightMemoryRuntime(
+                config, curation_mode=task.input_data["mode"], curation_task_id=task_id,
+                curation_scope=record["domain"],
+            )
             try:
-                caller = self._parent_input(record)
+                caller = self._parent_input(record, standalone=config.runtime_mode == "standalone")
                 if task.input_data["mode"] == "maintain":
                     caller += "\n\nMaintenance budgets by domain:\n" + json.dumps(prepared["token_budgets"], ensure_ascii=False)
                 output = runtime.run_session_turn(task_id, caller)
@@ -484,7 +487,7 @@ class LearningService:
 
     def begin_child(
         self, task_id: str, domain: str, *, instructions: str = "", retry: bool = False,
-        _executor: str = "native",
+        _executor: str = "native", _standalone: bool = False,
     ) -> dict[str, Any]:
         """Prepare a domain contribution in its parent's existing worktree."""
         from .prompt import build_cli_agent_instructions
@@ -523,7 +526,7 @@ class LearningService:
             text = ""
             if _executor == "native":
                 text = build_cli_agent_instructions(task.worktree, DOMAIN_ROLES[domain], curation_mode=mode) + "\n\n"
-            text += f"{self._curation_context(record, domain)}\n\n{instructions}\n"
+            text += f"{self._curation_context(record, domain, standalone=_standalone)}\n\n{instructions}\n"
             text += (
                 "\nDo your assigned domain work yourself, without further delegation. "
                 "Edit only your assigned files in the shared worktree and return your findings. "
@@ -579,7 +582,13 @@ class LearningService:
         """Run one configured domain model without finalizing its parent's work."""
         from .runtime import RightMemoryRuntime
 
-        prepared = self.begin_child(task_id, domain, instructions=instructions, _executor="configured", retry=True)
+        _validate_domain(domain)
+        mode = self._task(task_id)["input"]["mode"]
+        config = load_curation_role_config(DOMAIN_ROLES[domain], self.memory_root, mode=mode)
+        prepared = self.begin_child(
+            task_id, domain, instructions=instructions, _executor="configured", retry=True,
+            _standalone=config.runtime_mode == "standalone",
+        )
         attempt = prepared["attempt"]
         with self._locked():
             record = self._task(task_id)
@@ -591,7 +600,6 @@ class LearningService:
             lease.acquire()
         worktree = Path(prepared["worktree"])
         try:
-            config = load_curation_role_config(DOMAIN_ROLES[domain], self.memory_root, mode=record["input"]["mode"])
             config = replace(config, memory_root=worktree, state_root=self.memory_root,
                              fresh_provider_session=True, sync=replace(config.sync, enabled=False))
             runtime = RightMemoryRuntime(config, curation_mode=record["input"]["mode"], curation_task_id=task_id)
@@ -632,9 +640,9 @@ class LearningService:
             commands["complete_argv"] = self._argv("complete", "--task", record["task_id"])
         return commands
 
-    def _curation_context(self, record: dict, domain: str) -> str:
+    def _curation_context(self, record: dict, domain: str, *, standalone: bool = False) -> str:
         data = record["input"]
-        context = _curation_input({**data, "domain": domain})
+        context = _curation_input({**data, "domain": domain}, standalone=standalone)
         if data["mode"] != "update":
             return context
         claim = self._claim(record)
@@ -647,24 +655,30 @@ class LearningService:
             return context + "\nProcessed history is unavailable for this review."
         if not history.recent:
             return context
-        task_id = record["task_id"]
-        command = rightmemory_command(self._argv("search-history", "--task", task_id, "--need", "QUERY"))
-        tool = (f"rightmemory_search_past_candidates(task_id='{task_id}', need=QUERY)"
-                if record["executor"] == "native" else "search_past_candidates(need=QUERY)")
+        tool = "search_past_candidates(need=QUERY)"
+        if not standalone:
+            task_id = record["task_id"]
+            command = rightmemory_command(self._argv("search-history", "--task", task_id, "--need", "QUERY"))
+            if record["executor"] == "native":
+                tool = f"rightmemory_search_past_candidates(task_id='{task_id}', need=QUERY)"
+            tool += f" or via {command}"
         return (
             context
             + "\n\nProcessed observations, newest first: [UTC date, session, evidence]. "
             "Session numbers group observations here only. Truncated rows append candidate_id and next_offset.\n"
             + json.dumps(history.recent_rows(data["candidates"]), ensure_ascii=False, separators=(",", ":"))
-            + f"\n{len(history.older)} older submissions are searchable with {tool} or via {command}."
+            + f"\n{len(history.older)} older submissions are searchable with {tool}."
         )
 
-    def _parent_input(self, record: dict) -> str:
+    def _parent_input(self, record: dict, *, standalone: bool = False) -> str:
         task_id = record["task_id"]
-        result = self._curation_context(record, record["domain"])
+        result = self._curation_context(record, record["domain"], standalone=standalone)
         result += "\n\nParent task: " + task_id + "\nDomain contributions:\n"
         result += json.dumps(record["children"], ensure_ascii=False, indent=2)
-        if record["executor"] == "configured":
+        if standalone:
+            actions = ()
+            result += "\nUse run_curator(domain, instructions) for the selected domains. "
+        elif record["executor"] == "configured":
             actions = ("worker-run",)
             result += (
                 "\nRun each domain through run_curator(domain, instructions) when available or its "
@@ -1015,12 +1029,18 @@ def _validate_executor(executor: str) -> None:
         raise ValueError("curation executor must be native or configured")
 
 
-def _curation_input(data: dict) -> str:
+def _curation_input(data: dict, *, standalone: bool = False) -> str:
     result = f"Curation domain: {data['domain']}\nMode: {data['mode']}\nScope: {data['scope'] or 'related current material'}"
     if data["mode"] == "maintain":
         return result + (
             "\nStart from existing material within this scope. This task has no pending-candidate batch; "
             "its completion leaves pending evidence for a later Update. Inspect related sources as needed."
+        )
+    if standalone:
+        sources = [{k: v for k, v in item.items() if k != "source_file"} for item in data["candidates"]]
+        return result + (
+            "\n\nRead the selected evidence with read_learning(source_id) and follow next offsets.\n"
+            + json.dumps(sources, ensure_ascii=False, indent=2)
         )
     return result + (
         "\n\nSelected candidate sources follow. Read their evidence with read_learning(source_id) and its "

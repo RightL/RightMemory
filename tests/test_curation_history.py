@@ -1,7 +1,7 @@
 import io
 import json
 from contextlib import redirect_stdout
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,8 +10,7 @@ from rightmemory.curation_history import MAX_RECENT_EVIDENCE_CHARS, CandidateHis
 from rightmemory.embedding_retrieval import EmbeddingServiceError
 from rightmemory.git_storage import git_blobs
 from rightmemory.learning import (
-    LEARNING_DOMAINS, LearningCandidate, _candidate_data, _candidate_id, _sha256,
-    list_learning_candidates, record_learning_processed, withdraw_learning_candidate,
+    LEARNING_DOMAINS, list_learning_candidates, record_learning_processed, withdraw_learning_candidate,
 )
 from rightmemory.learning_coordinator import LearningClaimLost
 from rightmemory.learning_service import LearningService
@@ -30,24 +29,6 @@ class CurationHistoryTests(IsolatedWriteTestBase):
         self.config.write_text("[curation.batch]\ntrigger_candidates=1\n", encoding="utf-8")
         self.service = LearningService(self.root)
 
-    def _seed(self, observations):
-        # Model an imported collection with many observations in one commit.
-        now = datetime.now(UTC)
-        directory = self.root / "learning/candidates"
-        directory.mkdir(parents=True, exist_ok=True)
-        items = []
-        for i, (age, evidence) in enumerate(observations):
-            session = f"archive-{i}"
-            key = _candidate_id(session, None, _sha256(evidence))
-            timestamp = (now - age).isoformat().replace("+00:00", "Z")
-            candidate = LearningCandidate(key, session, None, timestamp, evidence)
-            path = directory / f"{key}.json"
-            path.write_text(json.dumps(_candidate_data(candidate), ensure_ascii=False), encoding="utf-8")
-            items.append(candidate)
-        self._git("add", "learning")
-        self._git("commit", "-m", "Capture records")
-        return items
-
     def _retire(self, items):
         for domain in LEARNING_DOMAINS:
             record_learning_processed(self.root, domain, [item.candidate_id for item in items])
@@ -65,7 +46,7 @@ class CurationHistoryTests(IsolatedWriteTestBase):
         self.service.complete(task)
 
     def test_history_age_and_count_precede_search_and_do_not_change_pending_or_retrieval(self):
-        items = self._seed([(timedelta(hours=i), f"Porcelain sample {i}") for i in range(1, 152)])
+        items = self._seed_candidates([(timedelta(hours=i), f"Porcelain sample {i}") for i in range(1, 152)])
         self._retire(items)
         task = self._start()
         claim = self.service.coordinator.current_claim("all")
@@ -84,7 +65,7 @@ class CurationHistoryTests(IsolatedWriteTestBase):
         self.assertEqual(self.service.coordinator.current_claim("all"), claim)
 
     def test_old_withdrawn_and_future_records_stay_out_of_the_model(self):
-        recent, older, expired, withdrawn, future = self._seed([
+        recent, older, expired, withdrawn, future = self._seed_candidates([
             (timedelta(days=1), "Map archive"), (timedelta(days=89), "校样\nVolume Ω"),
             (timedelta(days=91), "Discarded schedule"), (timedelta(days=2), "Withdrawn memo"),
             (timedelta(days=-10), "Future entry"),
@@ -115,7 +96,7 @@ class CurationHistoryTests(IsolatedWriteTestBase):
                 self.service.search_past_candidates(task, candidate.candidate_id)
 
     def test_processed_withdrawal_invalidates_history_across_services(self):
-        item, other = self._seed([(timedelta(hours=i), f"Rail register {i}") for i in (1, 2)])
+        item, other = self._seed_candidates([(timedelta(hours=i), f"Rail register {i}") for i in (1, 2)])
         self._retire([item, other])
         with patch("rightmemory.learning.git_blobs", wraps=git_blobs) as blobs:
             task = self._start()
@@ -131,7 +112,7 @@ class CurationHistoryTests(IsolatedWriteTestBase):
         self.assertEqual(self.service.submit(item.session_id, item.evidence)["status"], "withdrawn")
 
     def test_disabled_history_skips_git_and_blocks_lookup(self):
-        item, = self._seed([(timedelta(hours=1), "Imported catalog")])
+        item, = self._seed_candidates([(timedelta(hours=1), "Imported catalog")])
         self._retire([item])
         with self.config.open("a", encoding="utf-8") as stream:
             stream.write("[curation.history]\nmax_candidates=0\n")
@@ -143,7 +124,7 @@ class CurationHistoryTests(IsolatedWriteTestBase):
             self._finish(task)
 
     def test_missing_historical_object_does_not_block_new_work(self):
-        self._retire(self._seed([(timedelta(hours=1), "Previous inventory")]))
+        self._retire(self._seed_candidates([(timedelta(hours=1), "Previous inventory")]))
         with (
             patch("rightmemory.learning.git_blobs", side_effect=RuntimeError("missing object")),
             self.assertLogs("rightmemory.learning_service", level="WARNING"),
@@ -163,7 +144,7 @@ class CurationHistoryTests(IsolatedWriteTestBase):
         self._finish(task)
 
     def test_recent_history_can_resume_with_smaller_search_pages(self):
-        items = self._seed([(timedelta(hours=1), "a" * 20_000), (timedelta(hours=2), "b" * 125_000)])
+        items = self._seed_candidates([(timedelta(hours=1), "a" * 20_000), (timedelta(hours=2), "b" * 125_000)])
         view = CandidateHistory(items, [])
         short, long = history_rows(view.recent, max_chars=MAX_RECENT_EVIDENCE_CHARS)
         self.assertNotIn("next_offset", short)

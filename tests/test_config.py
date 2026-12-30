@@ -17,7 +17,6 @@ from rightmemory.config import (
     CurationBatchConfig,
     CurationHistoryConfig,
     CurationTokenLimits,
-    PrunerConfig,
     ROLES,
     RUNTIME_ROLES,
     RuntimeConfig,
@@ -27,15 +26,12 @@ from rightmemory.config import (
     load_curation_maintenance_config,
     load_curation_role_config,
     load_curation_token_limits,
-    load_insight_watch_config,
-    load_pruner_config,
     load_sync_config,
 )
 from rightmemory.isolated_write import IsolatedWriteResult, MainMemoryDirtyError
 from rightmemory.reference import REFERENCE_FILES
 from rightmemory.provider_sessions import ProviderSessionStore
 from rightmemory.provider_threads import ProviderThreadStore
-from rightmemory.prune import PruneDueStatus
 from rightmemory.runtime import (
     SYNC_REPAIR_SESSION_ID,
     RightMemoryRuntime,
@@ -185,8 +181,6 @@ class ConfigTests(unittest.TestCase):
             for role in ("update", "retrieve", "guidance-curator", "skills-curator"):
                 self.assertEqual(load_config(role, root).role, role)
             load_sync_config(root)
-            load_pruner_config(root)
-            load_insight_watch_config(root)
 
     def test_retired_subsystem_config_is_rejected_without_rewriting(self):
         with tempfile.TemporaryDirectory() as tempdir:
@@ -280,18 +274,18 @@ class ConfigTests(unittest.TestCase):
     def test_anthropic_compatible_config(self):
         config_path = self._write_config(
             """
-            [pruner.model]
-            model_id = "anthropic/example-pruner-model"
+            [sync-reconciler.model]
+            model_id = "anthropic/example-sync-reconciler-model"
             api_base = "https://api.example.com/anthropic"
             api_key = "token"
             """
         )
 
         with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            config = load_config("pruner")
+            config = load_config("sync-reconciler")
 
-        self.assertEqual(config.role, "pruner")
-        self.assertEqual(config.model_id, "anthropic/example-pruner-model")
+        self.assertEqual(config.role, "sync-reconciler")
+        self.assertEqual(config.model_id, "anthropic/example-sync-reconciler-model")
         self.assertEqual(config.api_base, "https://api.example.com/anthropic")
         self.assertEqual(config.api_key, "token")
 
@@ -301,17 +295,17 @@ class ConfigTests(unittest.TestCase):
             (root / "rightmemory.toml").write_text(
                 '[agent_cli]\nprovider="codex"\nmodel="general"\nreasoning_effort="medium"\n'
                 '[update.agent_cli]\nmodel="writer"\n'
-                '[pruner.agent_cli]\nprovider="claude"\n',
+                '[sync-reconciler.agent_cli]\nprovider="claude"\n',
                 encoding="utf-8",
             )
-            for role in ("retrieve", "insight", "historian", "shared-view-builder", "sync-reconciler"):
+            for role in ("retrieve", "shared-view-builder"):
                 self.assertEqual(load_config(role, root).agent_cli, AgentCliConfig("codex", "general", "medium"))
             for role in ("curation-parent", "update", "guidance-curator", "skills-curator"):
                 self.assertEqual(load_config(role, root).agent_cli, AgentCliConfig("codex", "writer", "medium"))
-            self.assertEqual(load_config("pruner", root).agent_cli, AgentCliConfig("claude"))
+            self.assertEqual(load_config("sync-reconciler", root).agent_cli, AgentCliConfig("claude"))
             (root / "rightmemory.toml").write_text(
                 '[agent_cli]\nprovider="codex"\nmodel="general"\n'
-                '[insight.agent_cli]\nmodel="other"\n', encoding="utf-8",
+                '[shared-view-builder.agent_cli]\nmodel="other"\n', encoding="utf-8",
             )
             for role in ("curation-parent", "update", "guidance-curator", "skills-curator"):
                 self.assertEqual(load_config(role, root).agent_cli, AgentCliConfig("codex", "general"))
@@ -385,14 +379,14 @@ class ConfigTests(unittest.TestCase):
             [agent_cli]
             provider = "codex"
 
-            [pruner.agent_cli]
+            [sync-reconciler.agent_cli]
             provider = "claude"
             model = "claude-opus-4"
             """
         )
 
         with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            config = load_config("pruner")
+            config = load_config("sync-reconciler")
 
         self.assertEqual(config.runtime_mode, "cli-agent")
         self.assertEqual(config.agent_cli, AgentCliConfig(provider="claude", model="claude-opus-4"))
@@ -526,15 +520,13 @@ class ConfigTests(unittest.TestCase):
             [update.model.kwargs]
             temperature = 0
 
-            [pruner]
-            generation_commits = 12
             """
         )
 
         with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            config = load_config("pruner")
+            config = load_config("sync-reconciler")
 
-        self.assertEqual(config.role, "pruner")
+        self.assertEqual(config.role, "sync-reconciler")
         self.assertEqual(config.runtime_mode, "standalone")
         self.assertEqual(config.model_id, "hosted_vllm//models/write-model")
         self.assertEqual(config.api_base, "http://127.0.0.1:8000/v1")
@@ -587,10 +579,10 @@ class ConfigTests(unittest.TestCase):
 
         with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
             with self.assertRaises(ValueError) as caught:
-                load_config("pruner")
+                load_config("sync-reconciler")
 
         self.assertIn("[agent_cli].provider", str(caught.exception))
-        self.assertIn("[pruner.agent_cli].provider", str(caught.exception))
+        self.assertIn("[sync-reconciler.agent_cli].provider", str(caught.exception))
 
     @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
     def test_explicit_incomplete_role_model_does_not_inherit_fields(self):
@@ -599,14 +591,14 @@ class ConfigTests(unittest.TestCase):
             [update.model]
             model_id = "openai/write-model"
 
-            [pruner.model]
+            [sync-reconciler.model]
             api_base = "http://127.0.0.1:8000/v1"
             """
         )
 
         with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
             with self.assertRaises(ValueError) as caught:
-                load_config("pruner")
+                load_config("sync-reconciler")
 
         self.assertIn("[model].model_id must be a non-empty string", str(caught.exception))
 
@@ -614,8 +606,8 @@ class ConfigTests(unittest.TestCase):
     def test_missing_executor_fallback_prefers_update(self):
         config_path = self._write_config(
             """
-            [pruner.model]
-            model_id = "openai/pruner"
+            [sync-reconciler.model]
+            model_id = "openai/sync-reconciler"
 
             [update.model]
             model_id = "openai/update"
@@ -623,7 +615,7 @@ class ConfigTests(unittest.TestCase):
         )
 
         with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            config = load_config("historian")
+            config = load_config("shared-view-builder")
 
         self.assertEqual(config.model_id, "openai/update")
 
@@ -684,124 +676,17 @@ class ConfigTests(unittest.TestCase):
 
         self.assertIn("unsupported [debug] config key(s): format", str(caught.exception))
 
-
-    @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
-    def test_insight_watch_config_defaults(self):
-        config_path = self._write_config("")
-
-        with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            config = load_insight_watch_config()
-
-        self.assertEqual(config.memory_root, Path("/home/example/.rightmemory"))
-        self.assertEqual(config.trigger_points, 150.0)
-        self.assertEqual(config.update_candidate_points, 1.0)
-        self.assertEqual(config.check_interval_seconds, 3000)
-
-    @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
-    def test_insight_watch_config_parses_custom_values(self):
-        config_path = self._write_config(
-            """
-            [insight.model]
-            model_id = "openai/insight"
-
-            [insight.watch]
-            trigger_points = 225
-            update_candidate_points = 2.5
-            check_interval_seconds = 600
-            """
-        )
-
-        with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            config = load_insight_watch_config()
-            runtime_config = load_config("insight")
-
-        self.assertEqual(config.trigger_points, 225.0)
-        self.assertEqual(config.update_candidate_points, 2.5)
-        self.assertEqual(config.check_interval_seconds, 600)
-        self.assertEqual(runtime_config.model_id, "openai/insight")
-
-    @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
-    def test_insight_watch_config_rejects_invalid_values(self):
-        cases = [
-            ("trigger_points = 0", "[insight.watch].trigger_points must be a positive number"),
-            ("update_candidate_points = -1", "[insight.watch].update_candidate_points must be a positive number"),
-            ("review_session_points = true", "unsupported [insight.watch] config key(s): review_session_points"),
-            ("check_interval_seconds = 1.5", "[insight.watch].check_interval_seconds must be a positive integer"),
-            ("unknown = 1", "unsupported [insight.watch] config key(s): unknown"),
-        ]
-
-        for watch_config, message in cases:
-            with self.subTest(watch_config=watch_config):
-                config_path = self._write_config(
-                    f"""
-                    [insight.watch]
-                    {watch_config}
-                    """
-                )
-
-                with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-                    with self.assertRaises(ValueError) as caught:
-                        load_insight_watch_config()
-
-                self.assertIn(message, str(caught.exception))
-
-    @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
-    def test_pruner_config_defaults(self):
-        config_path = self._write_config(
-            """
-            [pruner.model]
-            model_id = "openai/pruner"
-            """
-        )
-
-        with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            runtime_config = load_config("pruner")
-            pruner_config = load_pruner_config()
-
-        self.assertEqual(runtime_config.role, "pruner")
-        self.assertEqual(runtime_config.model_id, "openai/pruner")
-        self.assertEqual(pruner_config.memory_root, Path("/home/example/.rightmemory"))
-        self.assertEqual(pruner_config.generation_commits, 70)
-        self.assertEqual(pruner_config.revival_grace_checkpoints, 2)
-
-    @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
-    def test_pruner_config_accepts_generation_values(self):
-        config_path = self._write_config(
-            """
-            [pruner]
-            generation_commits = 12
-            revival_grace_checkpoints = 3
-
-            [pruner.model]
-            model_id = "openai/pruner"
-            """
-        )
-
-        with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            runtime_config = load_config("pruner")
-            pruner_config = load_pruner_config()
-
-        self.assertEqual(runtime_config.role, "pruner")
-        self.assertEqual(pruner_config.generation_commits, 12)
-        self.assertEqual(pruner_config.revival_grace_checkpoints, 3)
-
-    @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
-    def test_pruner_config_rejects_bool_generation_commits(self):
-        config_path = self._write_config(
-            """
-            [pruner]
-            generation_commits = true
-
-            [pruner.model]
-            model_id = "openai/pruner"
-            """
-        )
-
-        with patch("rightmemory.config.CONFIG_PATH", config_path), patch("pathlib.Path.exists", return_value=True):
-            with self.assertRaises(ValueError) as caught:
-                load_pruner_config()
-
-        self.assertIn("[pruner].generation_commits must be a positive integer", str(caught.exception))
+    def test_retired_role_tables_are_rejected_without_rewriting_the_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "rightmemory.toml"
+            for role in ("insight", "pruner", "historian"):
+                with self.subTest(role=role):
+                    data = f'[{role}.agent_cli]\nprovider = "codex"\n'.encode()
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, role):
+                        load_config("update", root)
+                    self.assertEqual(path.read_bytes(), data)
 
     @patch("rightmemory.config.MEMORY_ROOT", Path("/home/example/.rightmemory"))
     def test_sync_config_defaults_to_disabled(self):
@@ -947,7 +832,7 @@ class RuntimeTests(unittest.TestCase):
         root = Path(self.tempdir.name)
         config = RuntimeConfig(role=CURATION_PARENT_ROLE, memory_root=root / "worktree", state_root=root)
         with patch.object(RightMemoryRuntime, "_build_agent", return_value=object()):
-            runtime = RightMemoryRuntime(config, curation_task_id="test-task")
+            runtime = RightMemoryRuntime(config, curation_mode="update", curation_task_id="test-task")
         tools = {tool.__name__: tool for tool in runtime._agent_tools()}
         self.assertTrue({"git_add", "git_commit", "git_diff", "git_status", "read_learning"} <= tools.keys())
         self.assertNotIn("sync_push", tools)
@@ -991,10 +876,10 @@ class RuntimeTests(unittest.TestCase):
                 root = Path(self.tempdir.name) / role
                 root.mkdir()
                 config = RuntimeConfig(role=role, memory_root=root)
-                runtime = RightMemoryRuntime(config, curation_task_id="test-task")
+                runtime = RightMemoryRuntime(config, curation_mode="update", curation_task_id="test-task")
                 tools = {tool.__name__ for tool in runtime._agent_tools()}
-                self.assertTrue({"edit_file", "git_diff"} <= tools)
-                self.assertFalse({"git_add", "git_commit", "run_curator", "sync_push"} & tools)
+                self.assertTrue({"create_file", "rename_file", "delete_file"} <= tools)
+                self.assertFalse({"git_diff", "git_add", "git_commit", "run_curator", "sync_push"} & tools)
                 runtime.tools.create_file(allowed, "# Example\n")
                 self.assertTrue((root / allowed).is_file())
                 for foreign in set(paths.values()) - {allowed}:
@@ -1034,7 +919,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertTrue((root / path).is_file())
 
         (root / "PURSUITS.md").write_text("Active pursuits\n", encoding="utf-8")
-        self.assertIn("Active pursuits", runtime.tools.read("PURSUITS.md"))
+        runtime.tools.read_file("PURSUITS.md")
         candidate_id = "a" * 64
         for path in (
             "PURSUITS.md", "PURSUIT_example.md", "corrections.md",
@@ -1106,8 +991,8 @@ class RuntimeTests(unittest.TestCase):
 
     def test_builds_anthropic_model(self):
         config = RuntimeConfig(
-            role="pruner",
-            model_id="anthropic/example-pruner-model",
+            role="sync-reconciler",
+            model_id="anthropic/example-sync-reconciler-model",
             api_base="https://api.example.com/anthropic",
             api_key="token",
         )
@@ -1115,7 +1000,7 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict("sys.modules", self._fake_pydantic_modules()):
             model = build_model(config)
 
-        self.assertEqual(model.model_name, "example-pruner-model")
+        self.assertEqual(model.model_name, "example-sync-reconciler-model")
         self.assertEqual(
             model.provider.kwargs,
             {"base_url": "https://api.example.com/anthropic", "api_key": "token"},
@@ -1135,16 +1020,13 @@ class RuntimeTests(unittest.TestCase):
 
     def test_history_search_tool_is_scoped_to_update_tasks(self):
         root = Path(self.tempdir.name)
-        with (
-            patch.dict("sys.modules", self._fake_pydantic_modules()),
-            patch("rightmemory.runtime.build_instructions", return_value=""),
-        ):
+        with patch.object(RightMemoryRuntime, "_build_agent", return_value=object()):
             for role in ("update", "guidance-curator", "skills-curator", CURATION_PARENT_ROLE, "retrieve"):
                 for mode, task in (("update", "task"), ("maintain", "task"), ("update", None)):
                     config = RuntimeConfig(role=role, model_id="openai/test", memory_root=root)
                     runtime = RightMemoryRuntime(config, curation_mode=mode, curation_task_id=task)
                     self.assertEqual(
-                        "search_past_candidates" in {tool.__name__ for tool in runtime.agent.tools},
+                        "search_past_candidates" in {tool.__name__ for tool in runtime._agent_tools()},
                         role != "retrieve" and mode == "update" and task is not None,
                     )
 
@@ -1201,7 +1083,7 @@ class RuntimeTests(unittest.TestCase):
             patch("rightmemory.runtime.build_instructions", return_value="") as build,
         ):
             runtime = RightMemoryRuntime(config, curation_mode="maintain")
-            build.assert_called_once_with(edited, "update", curation_mode="maintain")
+            build.assert_called_once_with(edited, "update", curation_mode="maintain", curation_task=False)
             count = next(tool for tool in runtime.agent.tools if tool.__name__ == "count_curation_tokens")
 
             at_limit = count()
@@ -1307,7 +1189,7 @@ class RuntimeTests(unittest.TestCase):
     def test_write_role_session_turn_uses_isolated_runner(self):
         cases = [
             (
-                RuntimeConfig(role="insight", model_id="openai/test", memory_root=Path(self.tempdir.name)),
+                RuntimeConfig(role="guidance-curator", model_id="openai/test", memory_root=Path(self.tempdir.name)),
                 patch.dict("sys.modules", self._fake_pydantic_modules()),
                 "_run_session_model",
             ),
@@ -1317,7 +1199,7 @@ class RuntimeTests(unittest.TestCase):
                 "_run_session_model",
             ),
             (
-                RuntimeConfig(role="pruner", model_id="openai/test", memory_root=Path(self.tempdir.name)),
+                RuntimeConfig(role="skills-curator", model_id="openai/test", memory_root=Path(self.tempdir.name)),
                 patch.dict("sys.modules", self._fake_pydantic_modules()),
                 "_run_session_model",
             ),
@@ -1462,7 +1344,7 @@ class RuntimeTests(unittest.TestCase):
             )
 
         with patch("rightmemory.runtime.RightMemoryRuntime", FakeNestedRuntime):
-            result = runtime._run_session_turn_in_worktree(worktree, state_root, "agent-session", "prune one")
+            result = runtime._run_session_turn_in_worktree(worktree, state_root, "agent-session", "update one")
 
         self.assertEqual(result, "cli result")
         self.assertEqual(nested_configs[0].memory_root, worktree)
@@ -1475,7 +1357,7 @@ class RuntimeTests(unittest.TestCase):
             calls,
             [
                 ("locked", False),
-                ("cli-agent", "agent-session", "prune one"),
+                ("cli-agent", "agent-session", "update one"),
                 ("cleanup",),
             ],
         )
@@ -1661,51 +1543,17 @@ class RuntimeTests(unittest.TestCase):
             self._git(worktree, "commit", "-m", "memory: remember two")
             return "updated once"
 
-        config = RuntimeConfig(role="pruner", model_id="openai/test", memory_root=root)
+        config = RuntimeConfig(role="update", model_id="openai/test", memory_root=root)
         with patch.dict("sys.modules", self._fake_pydantic_modules()):
             runtime = RightMemoryRuntime(config)
         with patch.object(runtime, "_run_session_turn_in_worktree", side_effect=nested):
-            first = runtime.run_session_turn("prune-session", "prune", operation_id="prune-op-1")
-            second = runtime.run_session_turn("prune-session", "prune", operation_id="prune-op-1")
+            first = runtime.run_session_turn("update-session", "update", operation_id="update-op-1")
+            second = runtime.run_session_turn("update-session", "update", operation_id="update-op-1")
 
         self.assertEqual((first, second), ("updated once", "updated once"))
         self.assertEqual(calls, ["model"])
         self.assertEqual(self._git(root, "rev-list", "--count", "HEAD~1..HEAD"), "1")
-        self.assertIn("RightMemory-Operation: prune-op-1", self._git(root, "log", "-1", "--format=%B"))
-
-    def test_terminal_operation_pressure_effect_is_idempotently_applied(self):
-        root = Path(self.tempdir.name)
-        store = SemanticOperationStore(root)
-        input_data = {"role": "update", "session_id": "agent-session", "message": "remember"}
-        store.begin("update-op-1", input_data)
-        store.prepare_outcome(
-            "update-op-1",
-            output="updated",
-            start_commit="base123",
-            changed_paths=("MEMORY.md",),
-            effects=(
-                OperationEffect(
-                    "memory-pressure",
-                    metadata={"insight_points": 3.0},
-                ),
-            ),
-        )
-        store.complete_commit("update-op-1", "tip456")
-        config = RuntimeConfig(role="update", model_id="openai/test", memory_root=root)
-        with patch.dict("sys.modules", self._fake_pydantic_modules()):
-            runtime = RightMemoryRuntime(config)
-        state = type("State", (), {})()
-
-        with patch("rightmemory.automatic_effects.record_memory_change_pressure_once") as pressure:
-            runtime._run_operation_effects("update-op-1", state)
-            runtime._run_operation_effects("update-op-1", state)
-
-        pressure.assert_called_once_with(
-            root,
-            "update-op-1",
-            insight_points=3.0,
-        )
-        self.assertEqual(store.list_pending_effects("update-op-1"), ())
+        self.assertIn("RightMemory-Operation: update-op-1", self._git(root, "log", "-1", "--format=%B"))
 
     def test_older_session_state_effect_cannot_overwrite_newer_state(self):
         root = Path(self.tempdir.name)
@@ -1932,34 +1780,34 @@ class RuntimeTests(unittest.TestCase):
     def test_failed_follow_up_effect_does_not_change_terminal_outcome(self):
         root = Path(self.tempdir.name)
         store = SemanticOperationStore(root)
-        input_data = {"role": "pruner", "session_id": "prune-session", "message": "prune"}
-        store.begin("prune-op-1", input_data)
+        input_data = {"role": "update", "session_id": "update-session", "message": "update"}
+        store.begin("update-op-1", input_data)
         store.prepare_outcome(
-            "prune-op-1",
+            "update-op-1",
             output="no change",
             start_commit="base123",
             changed_paths=(),
             effects=(OperationEffect("file-view-publish"),),
         )
-        store.complete_no_change("prune-op-1")
-        config = RuntimeConfig(role="pruner", model_id="openai/test", memory_root=root)
+        store.complete_no_change("update-op-1")
+        config = RuntimeConfig(role="update", model_id="openai/test", memory_root=root)
         with patch.dict("sys.modules", self._fake_pydantic_modules()):
             runtime = RightMemoryRuntime(config)
         state = type("State", (), {})()
 
         with patch("rightmemory.automatic_effects.publish_file_view_outbox", side_effect=OSError("hub offline")):
-            runtime._run_operation_effects("prune-op-1", state)
+            runtime._run_operation_effects("update-op-1", state)
 
-        record = store.read("prune-op-1")
+        record = store.read("update-op-1")
         self.assertEqual(record.phase, "no_change")
         self.assertEqual(record.outcome.output, "no change")
-        self.assertEqual(store.list_pending_effects("prune-op-1")[0].status, "failed")
+        self.assertEqual(store.list_pending_effects("update-op-1")[0].status, "failed")
 
     def test_older_publish_effect_is_superseded_after_newer_publish(self):
         root = Path(self.tempdir.name)
         store = SemanticOperationStore(root)
         for operation_id in ("publish-old", "publish-new"):
-            store.begin(operation_id, {"role": "pruner", "session_id": operation_id})
+            store.begin(operation_id, {"role": "update", "session_id": operation_id})
             store.prepare_outcome(
                 operation_id,
                 output="saved",
@@ -1968,7 +1816,7 @@ class RuntimeTests(unittest.TestCase):
                 effects=(OperationEffect("file-view-publish"),),
             )
             store.complete_no_change(operation_id)
-        config = RuntimeConfig(role="pruner", model_id="openai/test", memory_root=root)
+        config = RuntimeConfig(role="update", model_id="openai/test", memory_root=root)
         with patch.dict("sys.modules", self._fake_pydantic_modules()):
             runtime = RightMemoryRuntime(config)
 
@@ -2005,7 +1853,7 @@ class RuntimeTests(unittest.TestCase):
     def test_publish_effect_reads_the_durable_operation_outbox(self):
         root = Path(self.tempdir.name)
         store = SemanticOperationStore(root)
-        store.begin("publish-snapshot", {"role": "pruner", "session_id": "prune-session"})
+        store.begin("publish-snapshot", {"role": "update", "session_id": "update-session"})
         store.prepare_outcome(
             "publish-snapshot",
             output="saved",
@@ -2013,7 +1861,7 @@ class RuntimeTests(unittest.TestCase):
             changed_paths=(),
             effects=(OperationEffect("file-view-publish"),),
         )
-        config = RuntimeConfig(role="pruner", model_id="openai/test", memory_root=root)
+        config = RuntimeConfig(role="update", model_id="openai/test", memory_root=root)
         with patch.dict("sys.modules", self._fake_pydantic_modules()):
             runtime = RightMemoryRuntime(config)
         runtime._prepare_operation_effects("publish-snapshot", root)
@@ -2030,7 +1878,6 @@ class RuntimeTests(unittest.TestCase):
             operation_id="publish-snapshot",
             credential_root=root,
         )
-
 
     def test_isolated_run_holds_main_session_lock_around_supervisor_execution(self):
         main_root = Path(self.tempdir.name)
@@ -2191,10 +2038,10 @@ class RuntimeTests(unittest.TestCase):
 
     def test_cli_agent_isolated_run_does_not_seed_prior_provider_session(self):
         main_root = Path(self.tempdir.name)
-        worktree = main_root / ".runtime" / "worktrees" / "pruner-123"
-        old_provider = self._provider_record_json("pruner", "agent-session", "old-thread")
-        new_provider = self._provider_record_json("pruner", "agent-session", "new-thread")
-        self._write_runtime_state(main_root, "pruner", "agent-session", history='["old message"]', provider=old_provider)
+        worktree = main_root / ".runtime" / "worktrees" / "update-123"
+        old_provider = self._provider_record_json("update", "agent-session", "old-thread")
+        new_provider = self._provider_record_json("update", "agent-session", "new-thread")
+        self._write_runtime_state(main_root, "update", "agent-session", history='["old message"]', provider=old_provider)
 
         class FakeSupervisor:
             def __init__(self, memory_root, role):
@@ -2205,13 +2052,13 @@ class RuntimeTests(unittest.TestCase):
 
         def nested(_runtime, _worktree, state_root, session_id, _message):
             self.assertEqual(
-                self._runtime_history_path(state_root, "pruner", session_id).read_text(encoding="utf-8"),
+                self._runtime_history_path(state_root, "update", session_id).read_text(encoding="utf-8"),
                 '["old message"]',
             )
-            self.assertFalse(self._provider_session_path(state_root, "pruner", session_id).exists())
+            self.assertFalse(self._provider_session_path(state_root, "update", session_id).exists())
             self._write_runtime_state(
                 state_root,
-                "pruner",
+                "update",
                 session_id,
                 history='["new message"]',
                 provider=new_provider,
@@ -2219,7 +2066,7 @@ class RuntimeTests(unittest.TestCase):
             ProviderThreadStore(state_root).record_created(
                 provider="codex",
                 provider_session_id="new-thread",
-                role="pruner",
+                role="update",
                 rightmemory_session_id=session_id,
                 policy="one-shot",
                 created_at="2026-07-17T00:00:00+00:00",
@@ -2227,7 +2074,7 @@ class RuntimeTests(unittest.TestCase):
             return "nested output"
 
         config = RuntimeConfig(
-            role="pruner",
+            role="update",
             runtime_mode="cli-agent",
             agent_cli=AgentCliConfig(provider="codex"),
             memory_root=main_root,
@@ -2239,19 +2086,19 @@ class RuntimeTests(unittest.TestCase):
             patch.object(RightMemoryRuntime, "_run_session_turn_in_worktree", nested),
         ):
             runtime = RightMemoryRuntime(config)
-            result = runtime._run_session_turn_isolated("agent-session", "prune one")
+            result = runtime._run_session_turn_isolated("agent-session", "update one")
 
         self.assertEqual(result, "nested output")
-        provider = json.loads(self._provider_session_path(main_root, "pruner", "agent-session").read_text(encoding="utf-8"))
+        provider = json.loads(self._provider_session_path(main_root, "update", "agent-session").read_text(encoding="utf-8"))
         self.assertEqual(provider["provider_session_id"], "new-thread")
         self.assertEqual(ProviderThreadStore(main_root).load("codex", "new-thread").policy, "one-shot")
 
     def test_failed_cli_agent_isolated_run_keeps_prior_provider_session(self):
         main_root = Path(self.tempdir.name)
-        worktree = main_root / ".runtime" / "worktrees" / "pruner-123"
-        old_provider = self._provider_record_json("pruner", "agent-session", "old-thread")
-        new_provider = self._provider_record_json("pruner", "agent-session", "new-thread")
-        self._write_runtime_state(main_root, "pruner", "agent-session", history='["old message"]', provider=old_provider)
+        worktree = main_root / ".runtime" / "worktrees" / "update-123"
+        old_provider = self._provider_record_json("update", "agent-session", "old-thread")
+        new_provider = self._provider_record_json("update", "agent-session", "new-thread")
+        self._write_runtime_state(main_root, "update", "agent-session", history='["old message"]', provider=old_provider)
 
         class FailingSupervisor:
             def __init__(self, memory_root, role):
@@ -2262,10 +2109,10 @@ class RuntimeTests(unittest.TestCase):
                 raise RuntimeError("validation failed")
 
         def nested(_runtime, _worktree, state_root, session_id, _message):
-            self.assertFalse(self._provider_session_path(state_root, "pruner", session_id).exists())
+            self.assertFalse(self._provider_session_path(state_root, "update", session_id).exists())
             self._write_runtime_state(
                 state_root,
-                "pruner",
+                "update",
                 session_id,
                 history='["new message"]',
                 provider=new_provider,
@@ -2273,7 +2120,7 @@ class RuntimeTests(unittest.TestCase):
             ProviderThreadStore(state_root).record_created(
                 provider="codex",
                 provider_session_id="new-thread",
-                role="pruner",
+                role="update",
                 rightmemory_session_id=session_id,
                 policy="one-shot",
                 created_at="2026-07-17T00:00:00+00:00",
@@ -2281,7 +2128,7 @@ class RuntimeTests(unittest.TestCase):
             return "nested output"
 
         config = RuntimeConfig(
-            role="pruner",
+            role="update",
             runtime_mode="cli-agent",
             agent_cli=AgentCliConfig(provider="codex"),
             memory_root=main_root,
@@ -2294,9 +2141,9 @@ class RuntimeTests(unittest.TestCase):
         ):
             runtime = RightMemoryRuntime(config)
             with self.assertRaises(RuntimeError):
-                runtime._run_session_turn_isolated("agent-session", "prune one")
+                runtime._run_session_turn_isolated("agent-session", "update one")
 
-        provider = json.loads(self._provider_session_path(main_root, "pruner", "agent-session").read_text(encoding="utf-8"))
+        provider = json.loads(self._provider_session_path(main_root, "update", "agent-session").read_text(encoding="utf-8"))
         self.assertEqual(provider["provider_session_id"], "old-thread")
         self.assertTrue(ProviderSessionStore.is_internal_provider_session(main_root, "codex", "new-thread"))
         self.assertEqual(ProviderThreadStore(main_root).load("codex", "new-thread").policy, "one-shot")
@@ -2371,7 +2218,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn("reserved", str(caught.exception))
 
     def test_automatic_write_run_turn_uses_reserved_internal_session_path(self):
-        for role in ("insight", "pruner", "update"):
+        for role in ("guidance-curator", "skills-curator", "update"):
             with self.subTest(role=role):
                 config = RuntimeConfig(
                     role=role,
@@ -2485,7 +2332,6 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("Original detail.", first)
         self.assertIn("Revised detail.", second)
 
-
     def test_cli_agent_new_retrieve_starts_fresh_local_context(self):
         root = Path(self.tempdir.name)
         config = RuntimeConfig(
@@ -2510,6 +2356,8 @@ class RuntimeTests(unittest.TestCase):
         state = runtime.retrieve_context.load("agent-session")
         self.assertNotEqual(state.delivered_memory_commit, "old-commit")
     def test_only_task_bound_child_skips_the_memory_write_lock(self):
+        from pydantic_ai.models.test import TestModel
+
         root = Path(self.tempdir.name)
         for task_id in (None, "test-task"):
             with self.subTest(task_id=task_id):
@@ -2521,13 +2369,12 @@ class RuntimeTests(unittest.TestCase):
                     role="update", model_id="openai/test", memory_root=worktree, state_root=state_root,
                 )
 
-                with patch.dict("sys.modules", self._fake_pydantic_modules()):
+                with patch("rightmemory.runtime.build_model", return_value=TestModel(call_tools=[])):
                     runtime = RightMemoryRuntime(config, curation_task_id=task_id)
                     runtime.run_session_turn("agent-session", "remember one")
 
                 self.assertEqual((worktree / ".runtime" / "memory.lock").exists(), task_id is None)
                 self.assertFalse((worktree / ".gitignore").exists())
-
 
     def test_update_turn_runs_sync_pull_without_exposing_context(self):
         config = RuntimeConfig(
@@ -2809,42 +2656,6 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(nested_runners, [codex_runner])
         self.assertEqual(nested_calls[-1], ("cleanup",))
 
-    def test_prune_turn_checks_generation_after_sync_pull(self):
-        events = []
-        memory_root = Path(self.tempdir.name)
-        config = RuntimeConfig(
-            role="pruner",
-            model_id="openai/test",
-            memory_root=memory_root,
-            state_root=memory_root / "state",
-            sync=load_sync_config_for_test(memory_root, enabled=True),
-        )
-
-        def fake_prune_due_status(root, pruner_config):
-            events.append(("status", root))
-            return PruneDueStatus(
-                due=False,
-                message="prune not due after sync",
-                commits_since_boundary=1,
-                generation_commits=70,
-            )
-
-        with (
-            patch.dict("sys.modules", self._fake_pydantic_modules()),
-            patch("rightmemory.runtime.SyncManager") as manager_class,
-            patch("rightmemory.runtime.prune_due_status", side_effect=fake_prune_due_status),
-        ):
-            manager_class.return_value.pull.side_effect = lambda *, repair: events.append(
-                ("pull", memory_root)
-            ) or SyncResult("synced", "local memory is current")
-            manager_class.return_value.push.return_value = SyncResult("pushed", "local memory pushed")
-            runtime = RightMemoryRuntime(config)
-            result = runtime.run_prune_turn("prune-session", PrunerConfig(memory_root=memory_root))
-
-        self.assertEqual(result, "prune not due after sync")
-        self.assertEqual(events, [("pull", memory_root), ("status", memory_root)])
-        self.assertEqual(runtime.agent.calls, [])
-
     def test_retrieve_turn_refreshes_before_model_and_defers_incomplete_sync(self):
         events = []
         memory_root = Path(self.tempdir.name)
@@ -2911,26 +2722,8 @@ class RuntimeTests(unittest.TestCase):
 
         schedule.assert_called_once_with(memory_root)
 
-
-    def test_historian_turn_does_not_run_sync_pull(self):
-        config = RuntimeConfig(
-            role="historian",
-            model_id="openai/test",
-            memory_root=Path(self.tempdir.name),
-            sync=load_sync_config_for_test(Path(self.tempdir.name), enabled=True),
-        )
-
-        with (
-            patch.dict("sys.modules", self._fake_pydantic_modules()),
-            patch("rightmemory.runtime.SyncManager") as manager_class,
-        ):
-            runtime = RightMemoryRuntime(config)
-            runtime.run_session_turn("agent-session", "find old memory")
-
-        manager_class.assert_not_called()
-
     def test_sync_reconciler_receives_sync_push_tool_when_sync_enabled(self):
-        for role in ("pruner", "sync-reconciler", "update"):
+        for role in ("sync-reconciler", "update"):
             with self.subTest(role=role):
                 config = RuntimeConfig(
                     role=role,
@@ -2962,44 +2755,8 @@ class RuntimeTests(unittest.TestCase):
         tool_names = [tool.__name__ for tool in runtime.agent.tools]
         self.assertNotIn("sync_push", tool_names)
 
-    def test_history_roles_receive_git_history_read_tools(self):
-        for role in ("historian", "pruner"):
-            with self.subTest(role=role):
-                config = RuntimeConfig(
-                    role=role,
-                    model_id="openai/test",
-                    memory_root=Path(self.tempdir.name),
-                )
-
-                with patch.dict("sys.modules", self._fake_pydantic_modules()):
-                    runtime = RightMemoryRuntime(config)
-
-                tool_names = {tool.__name__ for tool in runtime.agent.tools}
-                self.assertIn("git_log", tool_names)
-                self.assertIn("git_show_file", tool_names)
-                if role == "historian":
-                    self.assertNotIn("git_commit", tool_names)
-                else:
-                    self.assertIn("git_commit", tool_names)
-
-    def test_insight_role_tools_exclude_memory_validation(self):
-        config = RuntimeConfig(
-            role="insight",
-            model_id="openai/test",
-            memory_root=Path(self.tempdir.name),
-            state_root=Path(self.tempdir.name) / "state",
-        )
-
-        with patch.dict("sys.modules", self._fake_pydantic_modules()):
-            runtime = RightMemoryRuntime(config)
-
-        tool_names = [tool.__name__ for tool in runtime.agent.tools]
-        self.assertIn("create_file", tool_names)
-        self.assertIn("git_commit", tool_names)
-        self.assertNotIn("validate_memory", tool_names)
-
     def test_write_roles_do_not_receive_sync_push_tool_when_sync_disabled(self):
-        for role in ("pruner", "sync-reconciler", "update"):
+        for role in ("sync-reconciler", "update"):
             with self.subTest(role=role):
                 config = RuntimeConfig(
                     role=role,
@@ -3298,11 +3055,7 @@ class RuntimeTests(unittest.TestCase):
             runtime = RightMemoryRuntime(config)
 
         tool_names = {tool.__name__ for tool in runtime.agent.kwargs["tools"]}
-        self.assertIn("read", tool_names)
-        self.assertIn("grep", tool_names)
-        self.assertIn("glob", tool_names)
-        self.assertIn("read_command", tool_names)
-        self.assertIn("edit_file", tool_names)
+        self.assertIn("read_file", tool_names)
         self.assertIn("create_file", tool_names)
         self.assertIn("delete_file", tool_names)
         self.assertIn("rename_file", tool_names)
@@ -3496,6 +3249,7 @@ class RuntimeTests(unittest.TestCase):
                 self.request_limit = request_limit
 
         return {
+            "rightmemory.standalone_harness": types.SimpleNamespace(file_capabilities=lambda *_: []),
             "pydantic_ai": types.SimpleNamespace(
                 Agent=FakeAgent,
                 ModelRetry=FakeModelRetry,

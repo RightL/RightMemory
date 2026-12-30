@@ -10,9 +10,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .automatic_effects import memory_operation_effects, prepare_memory_operation_effects
+from .automatic_effects import PUBLISH_EFFECT, prepare_memory_operation_effects
 from .curation_budget import require_domain_budget
-from .learning import DOMAIN_ROLES, curation_domains
+from .learning import curation_domains, curation_owner
 from .isolated_write import (
     IsolatedWriteResult,
     IsolatedWriteSupervisor,
@@ -20,7 +20,7 @@ from .isolated_write import (
     MemoryVersionConflictError,
 )
 from .platform import lock_file, unlock_file
-from .semantic_operation import FINAL_PHASES, SemanticOperationStore
+from .semantic_operation import FINAL_PHASES, OperationEffect, SemanticOperationStore
 from .session import MemoryWriteLock, _ensure_durable_directory, _ensure_runtime_gitignore, _fsync_directory
 
 
@@ -145,6 +145,9 @@ class AssistantWriteManager:
                         require_domain_budget(worktree, domain, state_root=self.memory_root)
                 return task.output or ""
 
+            publishes_memory = self.role == "update" or (
+                self.role == "curation-parent" and "memory" in curation_domains(task.input_data["domain"])
+            )
             try:
                 return self.supervisor.run(
                     import_commits,
@@ -154,18 +157,12 @@ class AssistantWriteManager:
                         "task_id": task.task_id, "batch_id": task.batch_id,
                         "base_commit": task.base_commit, "input": task.input_data,
                     },
-                    effects_for_outcome=(
-                        lambda paths, commits: memory_operation_effects(self.memory_root, paths, commits)
-                    ) if self.role == "update" or (
-                        self.role == "curation-parent" and "memory" in curation_domains(task.input_data["domain"])
-                    ) else None,
+                    effects=(OperationEffect(PUBLISH_EFFECT),) if publishes_memory else (),
                     prepare_effects=(
                         lambda operation_id, worktree: prepare_memory_operation_effects(
                             self.memory_root, operation_id, worktree,
                         )
-                    ) if self.role == "update" or (
-                        self.role == "curation-parent" and "memory" in curation_domains(task.input_data["domain"])
-                    ) else None,
+                    ) if publishes_memory else None,
                     external_finalizer=finalizer,
                     check_current=check_current,
                 )
@@ -236,8 +233,7 @@ class AssistantWriteManager:
             self.memory_root, "rev-list", "--reverse", f"{task.base_commit}..{source_commit}"
         ).splitlines()
         parent = task.base_commit
-        owners = [IsolatedWriteSupervisor(self.memory_root, DOMAIN_ROLES[domain])
-                  for domain in curation_domains(task.input_data["domain"])] if self.role == "curation-parent" else []
+        domains = curation_domains(task.input_data["domain"]) if self.role == "curation-parent" else ()
         for commit in commits:
             parents = self.supervisor._git_stdout(
                 self.memory_root, "rev-list", "--parents", "-1", commit
@@ -245,8 +241,8 @@ class AssistantWriteManager:
             if parents != [commit, parent]:
                 raise RuntimeError("assistant worktree must have linear commits from its prepared base")
             self.supervisor._validate_commits(self.memory_root, [commit])
-            if owners and any(
-                not any(owner._is_role_write_path(path) for owner in owners)
+            if domains and any(
+                curation_owner(path) not in domains
                 for path in self.supervisor._commit_paths(self.memory_root, commit)
             ):
                 raise ValueError("parent result changes files outside its requested domains")

@@ -35,14 +35,10 @@ class WatchControlTests(unittest.TestCase):
         sleep.assert_called_once_with(0.05)
         process.terminate.assert_not_called()
 
-    def test_insight_is_a_managed_target(self):
-        self.assertIn("insight", MANAGED_WATCH_TARGETS)
-        self.assertEqual(WATCH_COMMANDS["insight"], ("insight", "watch"))
-
     def test_retired_watch_targets_do_not_start_or_create_state(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            for name in ("review", "dreamer"):
+            for name in ("review", "dreamer", "insight", "pruner"):
                 with self.subTest(name=name):
                     with self.assertRaises(ValueError):
                         start_managed_watch(root, name)
@@ -55,53 +51,53 @@ class WatchControlTests(unittest.TestCase):
     def test_managed_watch_registers_and_cleans_its_own_pid(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            with patch.dict(os.environ, {MANAGED_WATCH_ENV: "insight"}, clear=False):
-                with WatchLock(root, "insight"):
-                    self.assertEqual(watch_pid_path(root, "insight").read_text(encoding="utf-8"), f"{os.getpid()}\n")
-                    if watch_identity_path(root, "insight").exists():
+            with patch.dict(os.environ, {MANAGED_WATCH_ENV: "sync"}, clear=False):
+                with WatchLock(root, "sync"):
+                    self.assertEqual(watch_pid_path(root, "sync").read_text(encoding="utf-8"), f"{os.getpid()}\n")
+                    if watch_identity_path(root, "sync").exists():
                         self.assertRegex(
-                            watch_identity_path(root, "insight").read_text(encoding="utf-8"),
+                            watch_identity_path(root, "sync").read_text(encoding="utf-8"),
                             r"^(win|proc):",
                         )
-                self.assertFalse(watch_pid_path(root, "insight").exists())
-                self.assertFalse(watch_identity_path(root, "insight").exists())
+                self.assertFalse(watch_pid_path(root, "sync").exists())
+                self.assertFalse(watch_identity_path(root, "sync").exists())
 
     def test_handoff_retargets_pending_stop_request_to_replacement_pid(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            stop_path = watch_stop_path(root, "insight")
+            stop_path = watch_stop_path(root, "sync")
             stop_path.parent.mkdir(parents=True)
             stop_path.write_text("123\n", encoding="utf-8")
             with patch.dict(
                 os.environ,
-                {MANAGED_WATCH_ENV: "insight", WATCH_HANDOFF_PID_ENV: "123"},
+                {MANAGED_WATCH_ENV: "sync", WATCH_HANDOFF_PID_ENV: "123"},
                 clear=False,
             ):
-                with WatchLock(root, "insight"):
+                with WatchLock(root, "sync"):
                     self.assertEqual(stop_path.read_text(encoding="utf-8"), f"{os.getpid()}\n")
 
     def test_stop_request_is_consumed_only_by_target_process(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            stop_path = watch_stop_path(root, "insight")
+            stop_path = watch_stop_path(root, "sync")
             stop_path.parent.mkdir(parents=True)
             stop_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
 
-            self.assertTrue(consume_watch_stop_request(root, "insight", os.getpid()))
+            self.assertTrue(consume_watch_stop_request(root, "sync", os.getpid()))
             self.assertFalse(stop_path.exists())
 
     def test_managed_stop_persists_request_while_current_work_finishes(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            status = ManagedWatchStatus("insight", "running", 456, watch_log_path(root, "insight"))
+            status = ManagedWatchStatus("sync", "running", 456, watch_log_path(root, "sync"))
             with (
                 patch("rightmemory.watch.managed_watch_status", return_value=status),
                 patch("rightmemory.watch._wait_for_exit", return_value=False),
             ):
-                result = stop_managed_watch(root, "insight", timeout_seconds=0)
+                result = stop_managed_watch(root, "sync", timeout_seconds=0)
 
             self.assertEqual(result.state, "stopping")
-            self.assertEqual(watch_stop_path(root, "insight").read_text(encoding="utf-8"), "456\n")
+            self.assertEqual(watch_stop_path(root, "sync").read_text(encoding="utf-8"), "456\n")
 
 
 if __name__ == "__main__":

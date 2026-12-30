@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 
@@ -88,6 +89,31 @@ class IsolatedWriteTestBase(unittest.TestCase):
             "MEMORY_agent-corrections-design.md",
         )
         self._git("commit", "-m", "memory: add fixed agent correction collections")
+
+    def _seed_candidates(self, observations):
+        """Commit a collection in one step for tests that start after capture."""
+        from rightmemory import learning
+
+        now = datetime.now(UTC)
+        items = []
+        for i, (age, evidence) in enumerate(observations):
+            session = f"archive-{i}"
+            key = learning._candidate_id(session, None, learning._sha256(evidence))
+            timestamp = (now - age).isoformat().replace("+00:00", "Z")
+            candidate = learning.LearningCandidate(key, session, None, timestamp, evidence)
+            learning._write_json(self.root, learning._candidate_path(key), learning._candidate_data(candidate))
+            items.append(candidate)
+        self._git("add", "--", "learning/candidates")
+        self._git("commit", "-m", "Capture records")
+        return items
+
+    def _seed_backlog(self, count: int, *, evidence: str | None = None) -> list[str]:
+        # Distinct ages make selection order deterministic even on coarse clocks.
+        candidates = self._seed_candidates(
+            (timedelta(seconds=count - i), evidence if evidence is not None else f"Observation {i}")
+            for i in range(count)
+        )
+        return [item.candidate_id for item in candidates]
 
     def _corrections_markdown(self, count: int) -> str:
         entries = []
