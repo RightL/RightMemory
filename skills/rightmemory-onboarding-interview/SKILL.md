@@ -9,7 +9,7 @@ Run a short, evidence-aware interview that produces reviewable RightMemory draft
 
 ## Workflow
 
-1. Read `rightmemory reference schema` and `rightmemory reference memory`. In a checkout without the CLI, read `rightmemory/reference/rightmemory-schema.md` and `rightmemory/reference/MEMORY_RULES.md`. Use the worked example for structure only.
+1. Read `rightmemory reference schema` and `rightmemory reference memory-example`. In a checkout without the CLI, read `rightmemory/reference/rightmemory-schema.md` and `MEMORY.example.md`. Use the example for structure only.
 2. Use the requested staging location, or `./tmp` by default. Do not overwrite a real memory root without explicit permission.
 3. If the user asks what the interview covers, give a compact preview before starting.
 4. Begin with the highest-yield question:

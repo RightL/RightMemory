@@ -26,19 +26,6 @@ Use natural-language documents under `learning/guidance/` for current guidance a
 
 The fixed Agent Correction collections are also owned by this curator. Root `corrections.md` remains feedback about RightMemory curation, not a collection of ordinary agent failures.
 
-## Worked Example
-
-This fictional `learning/guidance/packet-proofs.md` shows the request, its reason and its limits. Write guidance only from the user's own evidence.
-
-```md
-# Reviewing seed packet designs
-
-For layout reviews, show each option on the same small packet with the longest
-variety name in the batch. The user asked for this after a short name made both
-designs look readable, but a long one pushed the lot code below the fold.
-For wording alone, the user prefers a plain text comparison.
-```
-
 ## Maintenance
 
 Judge the affected guidance as a whole against the core, including whether existing material still adds value. Reconcile useful new evidence into it, narrowing overbroad rules and removing redundant history or superseded interpretations. Preserve useful exceptions and leave unrelated guidance unchanged.

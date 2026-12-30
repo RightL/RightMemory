@@ -241,16 +241,21 @@ open questions in `MEMORY.md`, plus a Pursuit map with a Focus section in
 or goals to return. Guidance, experience and skill files appear when a curator
 has evidence worth keeping.
 
-The agents receive worked examples with their domain rules. To see how the
-same fictional seed library illustrates each kind of record, run
-`rightmemory reference <name>` with one of these names.
+On the first Update, each domain agent without existing material gets its
+own example alongside the task. Once an Update completes, even if it keeps
+nothing, later batches omit the examples. Retrieve and Maintain do not load
+them. The Pursuit example is available on request because the user owns the map.
+
+The examples ship as separate files. View any of them with
+`rightmemory reference <name>`.
 
 | Name | Example |
 | --- | --- |
-| [`memory`](rightmemory/reference/MEMORY_RULES.md#worked-example) | A decision about tracking seed lots and an open question about returns |
-| [`guidance`](rightmemory/reference/AGENT_GUIDANCE_RULES.md#worked-example) | How the user wants to compare packet designs and when that preference applies |
-| [`work-skills`](rightmemory/reference/WORK_SKILLS_RULES.md#worked-examples) | A single printing experience and a reusable method for checking labels |
-| [`pursuit`](rightmemory/reference/PURSUIT_RULES.md#worked-example) | A user-chosen direction and its current focus |
+| [`memory-example`](MEMORY.example.md) | Project dependencies, user context and open questions |
+| [`guidance-example`](AGENT_GUIDANCE.example.md) | How a release lead wants compatibility findings presented |
+| [`experience-example`](WORK_EXPERIENCE.example.md) | What a tester discovered with a cached browser client and what remains unverified |
+| [`skill-example`](WORK_SKILL.example.md) | How to check a paginated API change against an older client |
+| [`pursuit-example`](PURSUITS.example.md) | An application with two ongoing directions |
 
 Git tracks the root documents and `.gitignore` allowlist in the initial commit.
 The root needs its own non-bare Git working tree outside other repositories.
@@ -1240,6 +1245,11 @@ RightMemory/
 │   └── assets/
 ├── install.sh
 ├── install.ps1
+├── MEMORY.example.md
+├── PURSUITS.example.md
+├── AGENT_GUIDANCE.example.md
+├── WORK_EXPERIENCE.example.md
+├── WORK_SKILL.example.md
 ├── RIGHTMEMORY_EDIT_CORRECTIONS.example.md
 ├── rightmemory/
 │   ├── install_core.py

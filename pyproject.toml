@@ -53,4 +53,9 @@ packages = ["rightmemory"]
 exclude = ["rightmemory/web/frontend/**"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"MEMORY.example.md" = "rightmemory/MEMORY.example.md"
+"PURSUITS.example.md" = "rightmemory/PURSUITS.example.md"
+"AGENT_GUIDANCE.example.md" = "rightmemory/AGENT_GUIDANCE.example.md"
+"WORK_EXPERIENCE.example.md" = "rightmemory/WORK_EXPERIENCE.example.md"
+"WORK_SKILL.example.md" = "rightmemory/WORK_SKILL.example.md"
 "skills/rightmemory-assistant" = "rightmemory/skills/rightmemory-assistant"

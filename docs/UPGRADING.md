@@ -19,9 +19,9 @@ Pursuit remains the user's direction map. Root `corrections.md` remains feedback
 
 ## What Changed
 
-New stores start with headings. If you used `MEMORY.example.md` or
-`PURSUITS.example.md`, see the [worked examples](../README.md#new-stores-and-worked-examples)
-in the package's domain references.
+New stores start with headings. The installer and profile creator no longer
+copy `MEMORY.example.md` and `PURSUITS.example.md` into the store. The
+[worked examples](../README.md#new-stores-and-worked-examples) ship separately.
 
 Reinstall leaves older examples in place, where Retrieve can still find them.
 For requested cleanup, check the surrounding edits, graph links and Focus

@@ -250,6 +250,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         with (
             patch("rightmemory.prompt.build_cli_agent_instructions", return_value="") as build,
             patch("rightmemory.learning_service.domain_budget", return_value={}) as count,
+            patch("rightmemory.learning_service.read_reference", side_effect=AssertionError("maintenance read an example")),
             self._configured_executor(lambda *_: "No change"),
         ):
             self.service.run_child(task_id, "guidance")
@@ -259,6 +260,39 @@ class LearningServiceTests(IsolatedWriteTestBase):
             self.service.begin_child(task_id, "memory")
             build.assert_called_once_with(worktree, "update", curation_mode="maintain")
             count.assert_called_once_with(worktree, "memory", state_root=self.service.memory_root)
+
+    def test_first_update_loads_each_domains_examples_once_even_after_a_no_change_result(self):
+        (self.root / "MEMORY.md").write_text("# Observatory\n", encoding="utf-8")
+        self._git("commit", "-am", "Start with headings")
+        self._submit()
+        with patch("rightmemory.learning_service.read_reference", return_value="") as load:
+            task = self.service.begin()
+            load.assert_not_called()
+            for domain, names in (
+                ("memory", ["memory-example"]),
+                ("guidance", ["guidance-example"]),
+                ("skills", ["experience-example", "skill-example"]),
+            ):
+                child = self.service.begin_child(task["task_id"], domain)
+                self.assertEqual([call.args[0] for call in load.call_args_list], names)
+                load.reset_mock()
+                self.service.complete_child(task["task_id"], domain, child["attempt"])
+            self.service.complete(task["task_id"])
+            self._submit("Another observation", "next")
+            self._finish_children(self.service.begin(_executor="configured"))
+            load.assert_not_called()
+
+    def test_first_update_skips_examples_for_domains_with_existing_material(self):
+        path = self.root / "learning/guidance/observing.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("# Viewing windows\n\nGive local times for each viewing window.\n", encoding="utf-8")
+        self._git("add", "learning")
+        self._git("commit", "-m", "Existing guidance")
+        self._submit()
+        task = self.service.begin(_executor="configured")
+        with patch("rightmemory.learning_service.read_reference", return_value="") as load:
+            self._finish_children(task)
+            self.assertEqual([call.args[0] for call in load.call_args_list], ["experience-example", "skill-example"])
 
     def test_native_begin_is_model_free_and_reuses_a_durable_task(self):
         candidate_id = self._submit()

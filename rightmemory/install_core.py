@@ -745,7 +745,7 @@ class Installer:
         print()
         print("Done. Next steps:")
         print(f"  1. Check the memory root: {self.memory_root}")
-        print("     No manual setup of the documents is needed. For examples, run rightmemory reference memory.")
+        print("     No manual setup of the documents is needed. For an example, run rightmemory reference memory-example.")
         if self.codex_mcp:
             print("  2. Restart Codex to load the global RightMemory MCP connection.")
             print("  3. Run rightmemory status to check progress.")

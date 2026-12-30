@@ -173,8 +173,9 @@ rightmemory status
 
 Report the root, client, maintenance choice, models, checks passed and anything
 unverified. Say “provider default” for an unspecified model. New stores have
-starter headings. Leave them ready for the user's own content. Agents receive
-worked examples through the [domain references](../README.md#new-stores-and-worked-examples).
+starter headings. Leave them ready for the user's own content. The first
+Update supplies [worked examples](../README.md#new-stores-and-worked-examples)
+to domain agents that need them. Keep examples out of the user's files.
 
 ### Check existing role settings
 
