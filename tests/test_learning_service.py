@@ -79,7 +79,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
 
     def test_admitted_batch_remainder_stays_ready_and_later_evidence_waits_its_own_deadline(self):
         self._use_default_batch_policy()
-        initial_ids = {self._submit(f"Observation {index}", f"request-{index}") for index in range(31)}
+        initial_ids = set(self._seed_backlog(31))
         task = self.service.begin("all")
         self._finish_children(task)
         first_claim = self.service.coordinator.current_claim("all")
@@ -143,8 +143,9 @@ class LearningServiceTests(IsolatedWriteTestBase):
 
     def test_default_count_trigger_starts_one_batch_for_all_domains(self):
         self._use_default_batch_policy()
-        for index in range(15):
-            self._submit(f"Observation {index}", f"request-{index}")
+        self._seed_backlog(14)
+        self.assertFalse(self.service.notices()[0]["ready"])
+        self._submit("Threshold observation")
         notice, = self.service.notices()
         self.assertEqual(notice["domain"], "all")
         self.assertTrue(notice["ready"])
@@ -460,7 +461,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(notice["candidate_count"], 2)
 
     def test_update_bounds_candidate_count_and_leaves_backlog_ready(self):
-        candidate_ids = [self._submit(f"Observation {index}", f"request-{index}") for index in range(20 + 2)]
+        candidate_ids = self._seed_backlog(22)
         task = self.service.begin("all")
         self._finish_children(task)
         self.assertEqual(task["selected_candidate_count"], 20)
