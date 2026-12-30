@@ -879,8 +879,15 @@ class MemoryTools:
 
     def validate_memory(self, *, enforce_correction_capacity: bool = True) -> str:
         """Validate the complete RightMemory graph and correction collections."""
+        return self.validate_documents(
+            learning_errors=learning_validation_errors(self.memory_root),
+            enforce_correction_capacity=enforce_correction_capacity,
+        )
+
+    def validate_documents(self, *, learning_errors: list[str], enforce_correction_capacity: bool) -> str:
+        """Check the graph and corrections and include the caller's Learning diagnostics."""
         manifest = build_graph_manifest(self.memory_root)
-        errors = [*manifest.errors, *learning_validation_errors(self.memory_root)]
+        errors = [*manifest.errors, *learning_errors]
         corrections_path = self.memory_root / CORRECTIONS_PATH
         if corrections_path.is_file():
             correction_errors = validate_corrections_markdown(corrections_path.read_text(encoding="utf-8"))
