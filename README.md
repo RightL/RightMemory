@@ -676,6 +676,11 @@ The runtime is intentionally small:
 
 ### Curation Execution and Recovery
 
+For both joint and single-domain maintenance, the skill uses `curate begin`
+by default. The current assistant leads the task and delegates to native
+agents. If you explicitly ask to use the models in `rightmemory.toml`, the
+skill uses `curate run` instead.
+
 For a configured worker, edit this section in your own `rightmemory.toml` to
 change when maintenance runs. Installations without this section default to
 `off`. Manual maintenance remains available in every mode.
@@ -869,7 +874,7 @@ can override the defaults. Switching providers drops the other provider's
 model and effort. Without a global model, missing non-retrieval roles look
 for a configured writer, starting with `update`.
 
-Update and Maintenance use `[update.agent_cli]` for Memory. The parent,
+Configured Update and Maintenance use `[update.agent_cli]` for Memory. The parent,
 guidance and skills inherit it unless their own role settings override it.
 Configured parents dispatch these roles through RightMemory's configured
 workers. A native parent started with `curate begin` can still delegate to
