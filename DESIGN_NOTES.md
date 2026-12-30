@@ -156,10 +156,21 @@ while fencing their old owner. Domain attempt ids reject stale completions; chil
 completion leaves live files and evidence receipts unchanged. In every execution mode,
 domain agents can work in parallel on their assigned files. The parent waits for them,
 reviews the combined result, and makes any needed corrections before committing.
-Standalone edit tools enforce domain file boundaries. CLI-agent and host-provided
-subagents use their own file tools, with assigned ownership and parent review.
+Standalone curators share a searchable document view so that a worker can
+check related material in another domain. Pydantic AI Harness handles file
+search, reads and exact replacements. RightMemory uses the same ownership
+rule for edits, retained-text counts and publication. Only the parent can
+stage and commit the combined result. CLI-agent and host-provided subagents
+use their own file tools, with assigned ownership and parent review.
 A whole-worktree comparison cannot attribute edits to one worker while others are
 editing, so publication validates the combined result against the requested scope.
+
+The model context window, request limit and retained-text ceilings serve
+different purposes. A provider can reject a long input while requests remain.
+On that error, the standalone agent can discard older document lookups
+because it can repeat them against the draft. It keeps evidence, domain
+reports and review results available in their original form. This also works
+with local models whose window size is unknown to the client.
 
 Native Retrieve prepares access to real source files and a compact learning index,
 then returns an attributed handoff with native file tools. This shares storage and

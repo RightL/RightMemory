@@ -15,11 +15,11 @@ from .curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE, maintenance_statu
 from .git_storage import git, git_result, require_repository_root
 from .isolated_write import IsolatedWriteSupervisor
 from .learning import (
-    DOMAIN_ROLES, LEARNING_DOMAINS, LearningCandidate, LearningClaim, learning_claims,
+    LEARNING_DOMAINS, LearningCandidate, LearningClaim, learning_claims,
     learning_validation_errors, list_learning_candidates, parse_learning_claim,
     record_learning_processed, remove_learning_claim, withdraw_learning_candidate,
     write_learning_claim,
-    learning_batch_candidate_ids, write_learning_batch, curation_domains,
+    learning_batch_candidate_ids, write_learning_batch, curation_domains, curation_owner,
 )
 from .platform import lock_file, unlock_file
 from .semantic_operation import SemanticOperationStore
@@ -313,10 +313,9 @@ class LearningCoordinator:
                 raise LearningSemanticBaseChanged("domain context changed after preparation: " + ", ".join(semantic))
 
     def _validate_scope(self, claim: LearningClaim, commit: str) -> None:
-        owners = [IsolatedWriteSupervisor(self.memory_root, DOMAIN_ROLES[domain])
-                  for domain in curation_domains(claim.domain)]
+        domains = curation_domains(claim.domain)
         paths = git(self.memory_root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commit).split("\0")
-        if any(path and not any(owner._is_role_write_path(path) for owner in owners) for path in paths):
+        if any(path and curation_owner(path) not in domains for path in paths):
             raise ValueError("parent result changes files outside its requested domains")
 
     def _require_claim(self, root: Path, claim: LearningClaim) -> None:

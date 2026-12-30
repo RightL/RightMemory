@@ -9,8 +9,7 @@ from functools import cache
 from importlib import metadata, resources
 from pathlib import Path
 
-from .learning import DOMAIN_ROLES, LEARNING_DIRECTORY
-from .tools import MemoryTools
+from .learning import LEARNING_DOMAINS, LEARNING_DIRECTORY, curation_owner
 
 _ENCODING = "o200k_base"
 _TIKTOKEN_VERSION = "0.13.0"
@@ -63,13 +62,13 @@ def _encoding():
     )
 
 
-def _could_contain_owned_files(path: str, selector: MemoryTools) -> bool:
+def _could_contain_owned_files(path: str, domain: str) -> bool:
     # Check descendants through the canonical file predicate. A directory can
     # hold Markdown or a skill package even when its own name is not writable.
     probes = ("probe.md", "probe/SKILL.md")
     if path == LEARNING_DIRECTORY:
         probes = ("experiences/probe.md", "guidance/probe.md", "skills/probe/SKILL.md")
-    return any(selector._is_allowed_write_path(f"{path}/{probe}") for probe in probes)
+    return any(curation_owner(f"{path}/{probe}") == domain for probe in probes)
 
 
 def _is_link(status: os.stat_result) -> bool:
@@ -91,7 +90,7 @@ def _read_owned_file(path: Path, relative: str, status: os.stat_result) -> bytes
         raise ValueError(f"Could not read owned file {relative}: {exc.strerror or exc}") from exc
 
 
-def _owned_files(root: Path, selector: MemoryTools) -> Iterator[tuple[str, bytes]]:
+def _owned_files(root: Path, domain: str) -> Iterator[tuple[str, bytes]]:
     def visit(directory: Path) -> Iterator[tuple[str, bytes]]:
         try:
             children = sorted(directory.iterdir())
@@ -99,8 +98,8 @@ def _owned_files(root: Path, selector: MemoryTools) -> Iterator[tuple[str, bytes
             raise ValueError(f"Could not list retained text directory {directory}: {exc.strerror or exc}") from exc
         for path in children:
             relative = path.relative_to(root).as_posix()
-            owned = selector._is_allowed_write_path(relative)
-            may_contain_owned = _could_contain_owned_files(relative, selector)
+            owned = curation_owner(relative) == domain
+            may_contain_owned = _could_contain_owned_files(relative, domain)
             if not owned and not may_contain_owned:
                 continue
             try:
@@ -143,7 +142,7 @@ def count_retained_text(memory_root: Path, domain: str) -> dict:
     Recognized binary formats and opaque .bin assets are listed by path and byte size.
     This measure counts local file text, including markup, for a curation budget.
     """
-    if domain not in DOMAIN_ROLES:
+    if domain not in LEARNING_DOMAINS:
         raise ValueError(f"Unknown curation domain: {domain!r}")
     root = Path(memory_root).absolute()
     try:
@@ -152,10 +151,9 @@ def count_retained_text(memory_root: Path, domain: str) -> dict:
         raise ValueError(f"Could not inspect Memory root {root}: {exc.strerror or exc}") from exc
     if _is_link(status) or not stat.S_ISDIR(status.st_mode):
         raise ValueError(f"Memory root must be a directory without a link or reparse point: {root}")
-    selector = MemoryTools(root, role=DOMAIN_ROLES[domain])
     tokens_by_file = {}
     binary_assets = []
-    for relative, data in _owned_files(root, selector):
+    for relative, data in _owned_files(root, domain):
         text = _decode_text(relative, data)
         if text is None:
             binary_assets.append({"path": relative, "bytes": len(data)})

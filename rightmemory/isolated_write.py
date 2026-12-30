@@ -29,10 +29,11 @@ from .graph import (
     build_graph_manifest,
     remove_edge_targets,
 )
-from .learning import DOMAIN_ROLES, is_learning_path, is_learning_state_path, learning_write_path
+from .learning import (
+    DOMAIN_ROLES, FIXED_CORRECTION_COLLECTION_PATHS, curation_owner, is_learning_path, is_learning_state_path,
+)
 from .tools import (
     CORRECTIONS_PATH,
-    FIXED_CORRECTION_COLLECTION_PATHS,
     INSIGHT_LOG_FILE_RE,
     SHARED_VIEW_DEFINITION_FILE_RE,
     SHARE_REGISTRY_PATH,
@@ -802,15 +803,9 @@ class IsolatedWriteSupervisor:
 
     def _is_role_write_path(self, path: str) -> bool:
         if self.role == "curation-parent":
-            return any(IsolatedWriteSupervisor(self.memory_root, role)._is_role_write_path(path)
-                       for role in DOMAIN_ROLES.values())
-        if self.role in {"guidance-curator", "skills-curator"}:
-            domain = self.role.removesuffix("-curator")
-            if is_learning_state_path(path):
-                return False
-            return learning_write_path(domain, path) or (
-                domain == "guidance" and path in FIXED_CORRECTION_COLLECTION_PATHS
-            ) or (domain == "skills" and bool(MEMORY_SKILL_FILE_RE.fullmatch(path)))
+            return curation_owner(path) is not None
+        if self.role in DOMAIN_ROLES.values():
+            return DOMAIN_ROLES.get(curation_owner(path)) == self.role
         if self.role == "insight":
             return bool(INSIGHT_LOG_FILE_RE.fullmatch(path))
         if self.role == "pursuit-map":
@@ -830,7 +825,7 @@ class IsolatedWriteSupervisor:
                     and not is_learning_state_path(path)
                 )
             )
-        return self.role in {"pruner", "update"} and (
+        return self.role == "pruner" and (
             path == "MEMORY.md" or bool(MEMORY_DETAIL_FILE_RE.fullmatch(path))
         ) and not MEMORY_SKILL_FILE_RE.fullmatch(path)
 

@@ -85,7 +85,7 @@ class SetupCheckTests(unittest.TestCase):
         original_env = os.environ.get(MEMORY_ROOT_ENV), os.environ.get("PATH")
         calls = []
 
-        def runtime(config, *, curation_mode, curation_task_id):
+        def runtime(config, *, curation_mode, curation_task_id, curation_scope="all"):
             def run(*_):
                 root = config.state_root
                 calls.append((root, curation_mode, config.role))
@@ -100,6 +100,7 @@ class SetupCheckTests(unittest.TestCase):
                 expected_effort = {"update": "medium", "maintain": "xhigh"}[curation_mode]
                 self.assertEqual(config.agent_cli.reasoning_effort, expected_effort)
                 if config.role == "curation-parent":
+                    self.assertEqual(curation_scope, "all")
                     service = LearningService(root)
                     for domain in DOMAIN_ROLES:
                         service.run_child(curation_task_id, domain)

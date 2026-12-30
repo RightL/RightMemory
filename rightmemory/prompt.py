@@ -75,6 +75,7 @@ def build_instructions(
     role: str,
     *,
     curation_mode: str | None = None,
+    curation_task: bool = False,
 ) -> str:
     if role not in ROLE_PROMPTS:
         raise ValueError(f"role must be one of: {_role_list()}")
@@ -83,7 +84,7 @@ def build_instructions(
     role_guidance = _role_guidance(role, curation_mode)
     command_guidance = _command_guidance(role)
     sync_guidance = _sync_guidance(role)
-    tool_guidance = _tool_guidance(role, curation_mode)
+    tool_guidance = _curation_tools(role, curation_mode) if curation_task else _tool_guidance(role, curation_mode)
     if role == "retrieve":
         final_reply = "- Finish through the terminal retrieve-selection output type; do not return natural-language prose."
     else:
@@ -215,6 +216,31 @@ def _sync_guidance(role: str) -> str:
             "commit the repaired state, and call `sync_push` again."
         )
     return ""
+
+
+def _curation_tools(role: str, mode: str | None) -> str:
+    lines = [
+        "- Use `list_files`, `grep` and `read_file` to inspect related documents across domains. "
+        "Use `read_file` on an existing file before editing it.",
+        "- Use `edit_file` with unique old_text and new_text pairs. Batch changes to one file in "
+        "`replacements` in the order to apply them. If any match fails the entire file stays unchanged.",
+        "- Use `create_file` for a new file and its parent directories, `rename_file` to move it, "
+        "and `delete_file` to remove it.",
+    ]
+    if mode == "maintain":
+        lines.append(
+            "- After changes, check the updated retained-token count. Use `count_curation_tokens` "
+            "for per-file details or a fresh count. The parent supplies the domain."
+        )
+    if role == CURATION_PARENT_ROLE:
+        lines.append(
+            "- Run each selected domain through `run_curator`. Wait for all of them before reviewing "
+            "`git_status` and `git_diff`. Correct the combined result within the selected domains, "
+            "run `validate_memory`, then use `git_add` and `git_commit` for approved changes."
+        )
+    else:
+        lines.append("- Edit only your domain and return your findings. The parent validates and commits the shared draft.")
+    return "\n".join(lines)
 
 
 def _tool_guidance(role: str, curation_mode: str | None) -> str:

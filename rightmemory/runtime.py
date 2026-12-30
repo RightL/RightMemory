@@ -148,6 +148,7 @@ class RightMemoryRuntime:
         curation_config_root: Path | None = None,
         curation_mode: str | None = None,
         curation_task_id: str | None = None,
+        curation_scope: str = "all",
     ):
         if config.runtime_mode not in {"standalone", "cli-agent"}:
             raise RuntimeError(f"unsupported runtime mode: {config.runtime_mode}")
@@ -173,7 +174,7 @@ class RightMemoryRuntime:
                 decision=config.retrieve_decision,
                 trace_event=self._trace,
             )
-        self.tools = MemoryTools(config.memory_root, role=config.role)
+        self.tools = MemoryTools(config.memory_root, role=config.role, curation_scope=curation_scope)
         self.sessions = MessageSessionStore(config.state_root, config.role)
         self.retrieve_context = RetrieveContextStore(config.state_root)
         self._message_history: list[Any] = []
@@ -1510,14 +1511,17 @@ class RightMemoryRuntime:
         )
         self._run_sync_reconciler(result)
 
-    def _memory_write_lock(self):
-        # Curation leases protect the parent and each domain attempt. Distinct
-        # domains can edit their assigned files in the shared candidate concurrently.
-        curation_owns_lease = (
+    @property
+    def _is_curation_task(self) -> bool:
+        return (
             self.config.role in {CURATION_PARENT_ROLE, *DOMAIN_ROLES.values()}
             and self._curation_task_id is not None
         )
-        if curation_owns_lease or self.config.role in {"historian", "retrieve"}:
+
+    def _memory_write_lock(self):
+        # Curation leases protect the parent and each domain attempt. Distinct
+        # domains can edit their assigned files in the shared candidate concurrently.
+        if self._is_curation_task or self.config.role in {"historian", "retrieve"}:
             return nullcontext()
         return MemoryWriteLock(self.config.memory_root)
 
@@ -1722,6 +1726,7 @@ class RightMemoryRuntime:
 
         instructions = build_instructions(
             self.config.memory_root, self.config.role, curation_mode=self._curation_mode,
+            curation_task=self._is_curation_task,
         )
         if self._curation_mode == "maintain" and self.config.role in DOMAIN_ROLES.values():
             budget = self.count_curation_tokens()
@@ -1736,6 +1741,13 @@ class RightMemoryRuntime:
             "tools": self._agent_tools(),
             "retries": self.config.max_tool_retries,
         }
+        if self._is_curation_task:
+            from .curation_harness import curation_capabilities
+
+            kwargs["capabilities"] = curation_capabilities(
+                self.tools, recount=self.count_curation_tokens if self._curation_mode == "maintain" else None,
+                trace=self._trace if self.config.debug_trace else None,
+            )
         if self.config.role == "retrieve":
             kwargs["output_type"] = RetrieveSelection
         agent = Agent(**kwargs)
@@ -1777,6 +1789,8 @@ class RightMemoryRuntime:
         )
 
     def _agent_tools(self) -> list[Callable[..., Any]]:
+        if self._is_curation_task:
+            return self._curation_tools()
         if self.config.role == "retrieve":
             return [
                 self._agent_tool(self.tools.read_detail),
@@ -1793,21 +1807,13 @@ class RightMemoryRuntime:
             self._agent_tool(self.tools.read_command),
             self._agent_tool(self.tools.outline_file),
         ]
-        domain_curator = self.config.role in DOMAIN_ROLES.values()
-        curation_parent = self.config.role == CURATION_PARENT_ROLE
-        if domain_curator or curation_parent:
+        if self.config.role in {CURATION_PARENT_ROLE, *DOMAIN_ROLES.values()}:
             read_tools.extend([
                 self._agent_tool(self.tools.read_learning),
                 self._agent_tool(self.tools.search_learning),
             ])
             if self._curation_mode == "maintain":
                 read_tools.append(self._agent_tool(self.count_curation_tokens))
-            elif self._curation_mode == "update" and self._curation_task_id is not None:
-                from .curation_history import history_search_description
-
-                search = self._agent_tool(self.search_past_candidates)
-                search.__doc__ = history_search_description(self.config.state_root)
-                read_tools.append(search)
         if self.config.role != "insight":
             read_tools.append(self._agent_tool(self.tools.validate_memory))
         if self.config.role in HISTORY_READ_ROLES:
@@ -1827,22 +1833,9 @@ class RightMemoryRuntime:
             self._agent_tool(self.tools.rename_file),
             self._agent_tool(self.tools.git_status),
             self._agent_tool(self.tools.git_diff),
+            self._agent_tool(self.tools.git_add),
+            self._agent_tool(self.tools.git_commit),
         ]
-        if not domain_curator or self._curation_task_id is None:
-            write_tools.extend([
-                self._agent_tool(self.tools.git_add),
-                self._agent_tool(self.tools.git_commit),
-            ])
-        if curation_parent and self._curation_task_id is not None:
-            dispatch = self._agent_tool(self.run_curator)
-
-            @wraps(dispatch)
-            async def run_curator_tool(domain: str, instructions: str = "") -> dict[str, Any]:
-                # A child can run its own standalone model, which Pydantic AI
-                # forbids from synchronous tool callbacks.
-                return await asyncio.to_thread(dispatch, domain, instructions)
-
-            write_tools.append(run_curator_tool)
         if self.config.role == "sync-reconciler":
             write_tools.append(self._agent_tool(self.tools.git_discard))
         if self.config.role == "shared-view-builder":
@@ -1856,6 +1849,38 @@ class RightMemoryRuntime:
         if self.config.sync.enabled and self.config.role in SYNC_TOOL_ROLES:
             write_tools.append(self._agent_tool(self.sync_push))
         return write_tools
+
+    def _curation_tools(self) -> list[Callable[..., Any]]:
+        tools = [
+            self._agent_tool(self.tools.create_file),
+            self._agent_tool(self.tools.rename_file),
+            self._agent_tool(self.tools.delete_file),
+        ]
+        if self._curation_mode == "update":
+            from .curation_history import history_search_description
+
+            search = self._agent_tool(self.search_past_candidates)
+            search.__doc__ = history_search_description(self.config.state_root)
+            tools.extend([self._agent_tool(self.tools.read_learning), search])
+        elif self._curation_mode == "maintain":
+            tools.append(self._agent_tool(self.count_curation_tokens))
+        if self.config.role == CURATION_PARENT_ROLE:
+            dispatch = self._agent_tool(self.run_curator)
+
+            @wraps(dispatch)
+            async def run_curator_tool(domain: str, instructions: str = "") -> dict[str, Any]:
+                # Pydantic AI forbids running another agent from a synchronous tool.
+                return await asyncio.to_thread(dispatch, domain, instructions)
+
+            tools.extend([
+                run_curator_tool,
+                self._agent_tool(self.tools.git_status),
+                self._agent_tool(self.tools.git_diff),
+                self._agent_tool(self.tools.validate_memory),
+                self._agent_tool(self.tools.git_add),
+                self._agent_tool(self.tools.git_commit),
+            ])
+        return tools
 
     def search_past_candidates(self, need: str, limit: int = 10, offset: int = 0) -> dict[str, Any]:
         if self._curation_mode != "update" or self._curation_task_id is None:
@@ -1882,7 +1907,7 @@ class RightMemoryRuntime:
 
         role_domain = next((key for key, role in DOMAIN_ROLES.items() if role == self.config.role), None)
         domain = role_domain if domain is None else domain
-        if domain not in DOMAIN_ROLES or (self.config.role != CURATION_PARENT_ROLE and domain != role_domain):
+        if domain not in self.tools.curation_domains or (self.config.role != CURATION_PARENT_ROLE and domain != role_domain):
             raise ValueError("choose a curation domain this role can recount: memory, guidance, or skills")
         return domain_budget(
             self.config.memory_root, domain, state_root=self._curation_config_root,

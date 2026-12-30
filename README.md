@@ -688,6 +688,19 @@ by default. The current assistant leads the task and delegates to native
 agents. If you explicitly ask to use the models in `rightmemory.toml`, the
 skill uses `curate run` instead.
 
+In standalone Update and Maintenance, curators use Pydantic AI Harness to
+list, search and read documents across domains. Each curator can edit only
+its own files. A batch of replacements in one file succeeds together or
+leaves the file unchanged. The parent reviews the combined changes, can
+correct files in the selected domains, and owns validation and Git writes.
+
+The standalone agent tracks its remaining model requests. If the provider
+reports a context overflow that Pydantic AI recognizes, Harness can clear
+older `list_files`, `grep` and `read_file` results and retry. It keeps the
+three most recent results across these tools, candidate evidence, edits
+and domain reports. This step makes no summary call. A run can still fail
+if the remaining context is too large or the request budget runs out.
+
 **Fresh installs with `--config` enable automatic maintenance by default.**
 Reinstalling preserves your store's `rightmemory.toml`. If you configure it
 manually or already have a store, a missing `enabled` key leaves automatic
@@ -731,9 +744,9 @@ results for recovery. Run `rightmemory status` to see the last locally recorded
 Update and Maintenance, including successful runs with no changes.
 
 Maintenance brings each domain within an independent retained-text ceiling.
-Updates have no token cap and receive no budget instructions or counting task;
-they remain focused on learning from the incoming evidence. Defaults can be overridden
-with positive integers in `rightmemory.toml`:
+These ceilings apply to stored content during Maintenance. Update focuses on
+incoming evidence and has no retained-text ceiling. You can override each
+default with a positive integer in `rightmemory.toml`.
 
 ```toml
 [curation.token_limits]
@@ -753,8 +766,9 @@ remaining excess.
 `curate count --domain <domain>` reports the total, limit, remaining capacity,
 per-file counts, and binary assets. Add `--task <task-id>` to measure that task's
 edited worktree against the active root's settings. Native assistant MCP exposes
-the same operation as `rightmemory_count_curation_tokens`; standalone maintenance agents
-receive `count_curation_tokens`. CLI-agent maintenance instructions supply a count command
+the same operation as `rightmemory_count_curation_tokens`. Standalone maintenance agents
+receive updated totals after edits or a domain worker's return and can call
+`count_curation_tokens` for details. CLI-agent maintenance instructions supply a count command
 with `--config-root <active-root>` when content and configuration live separately.
 Counting is read-only and makes no model call.
 

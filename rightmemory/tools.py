@@ -14,16 +14,21 @@ from .corrections import (
     validate_corrections_markdown,
 )
 from .graph import (
+    MEMORY_DETAIL_FILE_RE,
+    MEMORY_SKILL_FILE_RE,
     PURSUIT_DETAIL_FILE_RE,
     build_graph_manifest,
     resolve_backing_reference,
     validate_item_id,
 )
 from .learning import (
+    DOMAIN_ROLES,
+    FIXED_CORRECTION_COLLECTION_PATHS,
+    curation_domains,
+    curation_owner,
     is_learning_path,
     is_learning_state_path,
     learning_validation_errors,
-    learning_write_path,
 )
 from .learning_retrieval import learning_search_excerpt, read_learning_page, search_learning_sources
 from .share_models import ShareFilePart, ShareQuestionPart, ShareRelationship, load_shares, save_shares, validate_share_id
@@ -51,8 +56,6 @@ MAX_EDIT_MATCH_LINES = 8
 MAX_MATCH_PREVIEW_CHARS = 180
 
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
-MEMORY_DETAIL_FILE_RE = re.compile(r"^MEMORY_[A-Za-z0-9_.-]+\.md$")
-MEMORY_SKILL_FILE_RE = re.compile(r"^MEMORY_SKILL_[A-Za-z0-9_.-]+\.md$")
 INSIGHT_LOG_FILE_RE = re.compile(r"^insight_logs/[A-Za-z0-9_.-]+\.md$")
 SHARED_VIEW_REGISTRY_PATH = "shared_views.toml"
 SHARE_REGISTRY_PATH = "shares.toml"
@@ -79,13 +82,6 @@ RETRIEVE_READ_PATHS = (
     "learning/**/*",
 )
 CORRECTIONS_PATH = "corrections.md"
-FIXED_CORRECTION_COLLECTION_IDS = {
-    "agent-corrections-design",
-    "agent-corrections-writing",
-}
-FIXED_CORRECTION_COLLECTION_PATHS = {
-    f"MEMORY_{collection_id}.md" for collection_id in FIXED_CORRECTION_COLLECTION_IDS
-}
 CORRECTIONS_CAPACITY_ERROR_RE = re.compile(
     rf"^corrections\.md contains \d+ entries; at most "
     rf"{CORRECTION_COLLECTION_MAX_ENTRIES} are allowed$"
@@ -93,9 +89,10 @@ CORRECTIONS_CAPACITY_ERROR_RE = re.compile(
 
 
 class MemoryTools:
-    def __init__(self, memory_root: Path, role: str | None = None):
+    def __init__(self, memory_root: Path, role: str | None = None, *, curation_scope: str = "all"):
         self.memory_root = memory_root.resolve()
         self.role = role
+        self.curation_domains = curation_domains(curation_scope)
         self._read_signatures: dict[Path, str] = {}
 
     def list_files(self, pattern: str = "*.md") -> list[str]:
@@ -415,17 +412,22 @@ class MemoryTools:
             return "no headings"
         return "\n".join(items)
 
-    def edit_file(self, path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
-        """Replace exact text in a file under the RightMemory root."""
-        if not old_string:
-            raise ValueError("old_string must not be empty")
+    def edit_source(self, path: str) -> tuple[str, str]:
+        """Resolve an owned file and check it still matches the agent's last read."""
         relative_path = self._allowed_write_path(path)
         resolved = self.memory_root / relative_path
         if not resolved.is_file():
             raise FileNotFoundError(f"file not found: {relative_path}")
-
         text = self._read_text(resolved)
         self._ensure_recent_read(resolved, relative_path, text)
+        return relative_path, text
+
+    def edit_file(self, path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
+        """Replace exact text in a file under the RightMemory root."""
+        if not old_string:
+            raise ValueError("old_string must not be empty")
+        relative_path, text = self.edit_source(path)
+        resolved = self.memory_root / relative_path
         needle, replacement, count, normalized_newlines = self._replacement_inputs(text, old_string, new_string)
         if count == 0:
             raise ValueError(self._missing_old_string_message(relative_path, text, old_string))
@@ -1350,17 +1352,15 @@ class MemoryTools:
         if count:
             return old_string, new_string, count, False
 
-        newline_old, newline_new = self._line_ending_variant(text, old_string, new_string)
+        newline_old, newline_new = self.line_ending_variant(text, old_string, new_string)
         if newline_old == old_string:
             return old_string, new_string, 0, False
         return newline_old, newline_new, text.count(newline_old), True
 
-    def _line_ending_variant(self, text: str, old_string: str, new_string: str) -> tuple[str, str]:
-        if "\r\n" in text and "\r\n" not in old_string and "\n" in old_string:
-            return self._to_crlf(old_string), self._to_crlf(new_string)
-        if "\r\n" not in text and "\r\n" in old_string:
-            return self._to_lf(old_string), self._to_lf(new_string)
-        return old_string, new_string
+    def line_ending_variant(self, text: str, old_string: str, new_string: str) -> tuple[str, str]:
+        normalize = self._to_crlf if "\r\n" in text else self._to_lf
+        old = old_string if old_string in text else normalize(old_string)
+        return old, normalize(new_string)
 
     def _to_crlf(self, value: str) -> str:
         return self._to_lf(value).replace("\n", "\r\n")
@@ -1371,12 +1371,18 @@ class MemoryTools:
     def _ensure_recent_read(self, resolved: Path, relative_path: str, text: str) -> None:
         signature = self._read_signatures.get(resolved)
         if signature is None:
-            raise ValueError(f"read {relative_path} with read, cat, or sed -n before editing it")
+            raise ValueError(f"read {relative_path} before editing it")
         if signature != self._text_signature(text):
             raise ValueError(f"{relative_path} changed since the last read; read it again before editing")
 
     def _mark_read_text(self, resolved: Path, text: str) -> None:
         self._read_signatures[resolved] = self._text_signature(text)
+
+    def remember_file(self, path: str) -> None:
+        """Record a successful external file read or edit for the next edit."""
+        resolved = self._allowed_read_path(path)
+        if self._is_allowed_write_path(resolved.relative_to(self.memory_root).as_posix()):
+            self._read_signatures[resolved] = sha256(resolved.read_bytes()).hexdigest()
 
     def _text_signature(self, text: str) -> str:
         return sha256(text.encode("utf-8")).hexdigest()
@@ -1443,7 +1449,7 @@ class MemoryTools:
 
     def _write_policy_label(self) -> str:
         if self.role == CURATION_PARENT_ROLE:
-            return "curated Memory, guidance, or work skills content"
+            return "curated content in " + ", ".join(self.curation_domains)
         if self.role in CURATOR_DOMAINS:
             return f"{CURATOR_DOMAINS[self.role]} learning content within the selected domain"
         if self.role in INSIGHT_ROLES:
@@ -1462,20 +1468,14 @@ class MemoryTools:
         return "MEMORY.md or ordinary MEMORY_*.md files"
 
     def _is_allowed_write_path(self, relative_path: str) -> bool:
+        if self.role == CURATION_PARENT_ROLE:
+            return curation_owner(relative_path) in self.curation_domains
+        if self.role in DOMAIN_ROLES.values():
+            return DOMAIN_ROLES.get(curation_owner(relative_path)) == self.role
         if is_learning_state_path(relative_path):
             return False
-        if self.role == CURATION_PARENT_ROLE:
-            return self._is_active_memory_path(relative_path) or any(
-                learning_write_path(domain, relative_path) for domain in CURATOR_DOMAINS.values()
-            )
         if relative_path in FIXED_CORRECTION_COLLECTION_PATHS:
-            return self.role in {"guidance-curator", *SYNC_RECONCILER_ROLES}
-        if self.role in CURATOR_DOMAINS:
-            if self.role == "skills-curator" and MEMORY_SKILL_FILE_RE.fullmatch(relative_path):
-                return True
-            return learning_write_path(
-                CURATOR_DOMAINS[self.role], relative_path
-            )
+            return self.role in SYNC_RECONCILER_ROLES
         if self.role in INSIGHT_ROLES:
             return self._is_insight_log_path(relative_path)
         if self.role in SYNC_RECONCILER_ROLES:
@@ -1495,7 +1495,7 @@ class MemoryTools:
             return self._is_shared_view_definition_path(relative_path)
         if self.role in PURSUIT_MAP_WRITE_ROLES:
             return self._is_active_pursuit_path(relative_path)
-        if self.role in {"update", "pruner"} and MEMORY_SKILL_FILE_RE.fullmatch(relative_path):
+        if self.role == "pruner" and MEMORY_SKILL_FILE_RE.fullmatch(relative_path):
             return False
         return self._is_active_memory_path(relative_path)
 

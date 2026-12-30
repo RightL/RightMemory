@@ -28,6 +28,11 @@ general defaults and `[update.agent_cli]` for configured Update and Maintenance.
 Explicit role overrides, including `[curation-parent.agent_cli]`, take
 precedence. Configured parents now require configured domain workers.
 
+Refresh the runtime dependencies when upgrading a standalone installation.
+Update and Maintenance use `pydantic-ai-harness` for document tools.
+The parent handles validation and Git writes for the selected domains.
+Existing model settings and stored content need no changes for these tools.
+
 Refresh the maintenance skills to have the current assistant lead manual
 maintenance by default, including in CLI-agent and standalone installations.
 Ask explicitly to use the configured models for a manual task.

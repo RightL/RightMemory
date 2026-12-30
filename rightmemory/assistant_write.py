@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .automatic_effects import memory_operation_effects, prepare_memory_operation_effects
 from .curation_budget import require_domain_budget
-from .learning import DOMAIN_ROLES, curation_domains
+from .learning import curation_domains, curation_owner
 from .isolated_write import (
     IsolatedWriteResult,
     IsolatedWriteSupervisor,
@@ -236,8 +236,7 @@ class AssistantWriteManager:
             self.memory_root, "rev-list", "--reverse", f"{task.base_commit}..{source_commit}"
         ).splitlines()
         parent = task.base_commit
-        owners = [IsolatedWriteSupervisor(self.memory_root, DOMAIN_ROLES[domain])
-                  for domain in curation_domains(task.input_data["domain"])] if self.role == "curation-parent" else []
+        domains = curation_domains(task.input_data["domain"]) if self.role == "curation-parent" else ()
         for commit in commits:
             parents = self.supervisor._git_stdout(
                 self.memory_root, "rev-list", "--parents", "-1", commit
@@ -245,8 +244,8 @@ class AssistantWriteManager:
             if parents != [commit, parent]:
                 raise RuntimeError("assistant worktree must have linear commits from its prepared base")
             self.supervisor._validate_commits(self.memory_root, [commit])
-            if owners and any(
-                not any(owner._is_role_write_path(path) for owner in owners)
+            if domains and any(
+                curation_owner(path) not in domains
                 for path in self.supervisor._commit_paths(self.memory_root, commit)
             ):
                 raise ValueError("parent result changes files outside its requested domains")

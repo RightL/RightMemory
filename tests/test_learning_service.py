@@ -223,7 +223,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
     @contextlib.contextmanager
     def _configured_executor(self, turn, *, on_cleanup=None):
         class Executor:
-            def __init__(self, config, *, curation_mode, curation_task_id):
+            def __init__(self, config, *, curation_mode, curation_task_id, curation_scope="all"):
                 self.config = config
                 self.mode = curation_mode
                 self.task_id = curation_task_id
@@ -776,6 +776,58 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertNotEqual(calls[0], task["task_id"])
         self.assertEqual(worker.status()["failures"], {})
         self.assertFalse(list_learning_candidates(self.root))
+
+    def test_standalone_update_publishes_harness_edits_only_after_parent_review(self):
+        self._run_standalone_review(mode="update", domain="all")
+        self.assertFalse(list_learning_candidates(self.root))
+
+    def test_standalone_maintenance_publishes_scoped_edits_and_keeps_pending_evidence(self):
+        candidate = self._run_standalone_review(mode="maintain", domain="guidance")
+        self.assertEqual([item.candidate_id for item in list_learning_candidates(self.root)], [candidate])
+
+    def _run_standalone_review(self, *, mode, domain):
+        from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+        from pydantic_ai.models.function import FunctionModel
+
+        candidate = self._submit()
+        path = "learning/guidance/field.md"
+        domains = LEARNING_DOMAINS if domain == "all" else (domain,)
+
+        def build_model(config):
+            turns = []
+            if config.role == "curation-parent":
+                turns = [
+                    [ToolCallPart("run_curator", {"domain": item}) for item in domains],
+                    [ToolCallPart("validate_memory", {})],
+                    [ToolCallPart("git_add", {"paths": [path]})],
+                    [ToolCallPart("git_commit", {"message": "Save field observations"})],
+                ]
+            elif config.role == "guidance-curator":
+                turns = [
+                    [ToolCallPart("read_learning", {"source_id": f"L#candidates/{candidate}.json"})]
+                    if mode == "update" else [ToolCallPart("count_curation_tokens", {})],
+                    [ToolCallPart("create_file", {"path": path, "content": "Spring and summer"})],
+                    [ToolCallPart("edit_file", {"path": path, "replacements": [
+                        {"old_text": "Spring", "new_text": "Autumn"}, {"old_text": "summer", "new_text": "winter"},
+                    ]})],
+                ]
+
+            def respond(_messages, _info):
+                self.assertFalse((self.root / path).exists())
+                return ModelResponse(parts=turns.pop(0) if turns else [TextPart("Reviewed")])
+
+            return FunctionModel(respond)
+
+        with (
+            patch("rightmemory.config.load_config", side_effect=lambda role, memory_root: RuntimeConfig(
+                role=role, model_id="fixture", memory_root=memory_root,
+            )),
+            patch("rightmemory.runtime.build_model", side_effect=build_model),
+        ):
+            result = self.service.run(domain, mode=mode)
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual((self.root / path).read_text(encoding="utf-8"), "Autumn and winter")
+        return candidate
 
     def test_configured_parent_keeps_worktree_through_cleanup_and_runner_publishes_once(self):
         self._submit()

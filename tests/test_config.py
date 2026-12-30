@@ -947,7 +947,7 @@ class RuntimeTests(unittest.TestCase):
         root = Path(self.tempdir.name)
         config = RuntimeConfig(role=CURATION_PARENT_ROLE, memory_root=root / "worktree", state_root=root)
         with patch.object(RightMemoryRuntime, "_build_agent", return_value=object()):
-            runtime = RightMemoryRuntime(config, curation_task_id="test-task")
+            runtime = RightMemoryRuntime(config, curation_mode="update", curation_task_id="test-task")
         tools = {tool.__name__: tool for tool in runtime._agent_tools()}
         self.assertTrue({"git_add", "git_commit", "git_diff", "git_status", "read_learning"} <= tools.keys())
         self.assertNotIn("sync_push", tools)
@@ -991,10 +991,10 @@ class RuntimeTests(unittest.TestCase):
                 root = Path(self.tempdir.name) / role
                 root.mkdir()
                 config = RuntimeConfig(role=role, memory_root=root)
-                runtime = RightMemoryRuntime(config, curation_task_id="test-task")
+                runtime = RightMemoryRuntime(config, curation_mode="update", curation_task_id="test-task")
                 tools = {tool.__name__ for tool in runtime._agent_tools()}
-                self.assertTrue({"edit_file", "git_diff"} <= tools)
-                self.assertFalse({"git_add", "git_commit", "run_curator", "sync_push"} & tools)
+                self.assertTrue({"create_file", "rename_file", "delete_file"} <= tools)
+                self.assertFalse({"git_diff", "git_add", "git_commit", "run_curator", "sync_push"} & tools)
                 runtime.tools.create_file(allowed, "# Example\n")
                 self.assertTrue((root / allowed).is_file())
                 for foreign in set(paths.values()) - {allowed}:
@@ -1135,16 +1135,13 @@ class RuntimeTests(unittest.TestCase):
 
     def test_history_search_tool_is_scoped_to_update_tasks(self):
         root = Path(self.tempdir.name)
-        with (
-            patch.dict("sys.modules", self._fake_pydantic_modules()),
-            patch("rightmemory.runtime.build_instructions", return_value=""),
-        ):
+        with patch.object(RightMemoryRuntime, "_build_agent", return_value=object()):
             for role in ("update", "guidance-curator", "skills-curator", CURATION_PARENT_ROLE, "retrieve"):
                 for mode, task in (("update", "task"), ("maintain", "task"), ("update", None)):
                     config = RuntimeConfig(role=role, model_id="openai/test", memory_root=root)
                     runtime = RightMemoryRuntime(config, curation_mode=mode, curation_task_id=task)
                     self.assertEqual(
-                        "search_past_candidates" in {tool.__name__ for tool in runtime.agent.tools},
+                        "search_past_candidates" in {tool.__name__ for tool in runtime._agent_tools()},
                         role != "retrieve" and mode == "update" and task is not None,
                     )
 
@@ -1201,7 +1198,7 @@ class RuntimeTests(unittest.TestCase):
             patch("rightmemory.runtime.build_instructions", return_value="") as build,
         ):
             runtime = RightMemoryRuntime(config, curation_mode="maintain")
-            build.assert_called_once_with(edited, "update", curation_mode="maintain")
+            build.assert_called_once_with(edited, "update", curation_mode="maintain", curation_task=False)
             count = next(tool for tool in runtime.agent.tools if tool.__name__ == "count_curation_tokens")
 
             at_limit = count()
@@ -2510,6 +2507,8 @@ class RuntimeTests(unittest.TestCase):
         state = runtime.retrieve_context.load("agent-session")
         self.assertNotEqual(state.delivered_memory_commit, "old-commit")
     def test_only_task_bound_child_skips_the_memory_write_lock(self):
+        from pydantic_ai.models.test import TestModel
+
         root = Path(self.tempdir.name)
         for task_id in (None, "test-task"):
             with self.subTest(task_id=task_id):
@@ -2521,7 +2520,7 @@ class RuntimeTests(unittest.TestCase):
                     role="update", model_id="openai/test", memory_root=worktree, state_root=state_root,
                 )
 
-                with patch.dict("sys.modules", self._fake_pydantic_modules()):
+                with patch("rightmemory.runtime.build_model", return_value=TestModel(call_tools=[])):
                     runtime = RightMemoryRuntime(config, curation_task_id=task_id)
                     runtime.run_session_turn("agent-session", "remember one")
 
