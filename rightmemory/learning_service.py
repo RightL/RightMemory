@@ -517,15 +517,19 @@ class LearningService:
                 "head": git(task.worktree, "rev-parse", "HEAD"),
                 "index": _index_signature(task.worktree), "instructions": instructions,
             }
-            data = {**record["input"], "domain": domain}
-            text = build_cli_agent_instructions(task.worktree, DOMAIN_ROLES[domain], curation_mode=data["mode"])
-            text += f"\n\n{self._curation_context(record, domain)}\n\n{instructions}\n"
+            mode = record["input"]["mode"]
+            # Configured workers get their role and budget from their runtime.
+            # A native handoff must supply both in the task file itself.
+            text = ""
+            if _executor == "native":
+                text = build_cli_agent_instructions(task.worktree, DOMAIN_ROLES[domain], curation_mode=mode) + "\n\n"
+            text += f"{self._curation_context(record, domain)}\n\n{instructions}\n"
             text += (
                 "\nDo your assigned domain work yourself, without further delegation. "
                 "Edit only your assigned files in the shared worktree and return your findings. "
                 "Leave Git writes and publication to the parent.\n"
             )
-            if data["mode"] == "maintain":
+            if _executor == "native" and mode == "maintain":
                 text += "\nMaintenance budget:\n" + json.dumps(
                     domain_budget(task.worktree, domain, state_root=self.memory_root), ensure_ascii=False,
                 )

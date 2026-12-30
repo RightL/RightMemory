@@ -178,14 +178,34 @@ def remove_profile(default_root: Path, name: str) -> Profile:
         return profile
 
 
+STARTER_DOCUMENTS = {
+    "MEMORY.md": "MEMORY.example.md",
+    "PURSUITS.md": "PURSUITS.example.md",
+    "learning/guidance/example.md": "AGENT_GUIDANCE.example.md",
+    "learning/experiences/example.md": "WORK_EXPERIENCE.example.md",
+    "learning/skills/example/SKILL.md": "WORK_SKILL.example.md",
+}
+
+
+def initialize_root_documents(root: Path) -> None:
+    """Copy the editable examples only when creating a new store."""
+    package = resources.files("rightmemory")
+    for relative, filename in STARTER_DOCUMENTS.items():
+        source = package.joinpath(filename)
+        if not source.is_file():
+            source = Path(__file__).resolve().parents[1] / filename
+        data = source.read_bytes()
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as document:
+            document.write(data)
+
+
 def initialize_memory_root(memory_root: Path, *, source_root: Path) -> None:
     root = Path(memory_root).expanduser()
     root.mkdir(parents=True, exist_ok=True)
     (root / "insight_logs").mkdir(exist_ok=True)
-    if not (root / "MEMORY.md").exists():
-        (root / "MEMORY.md").write_text(_memory_example_text(), encoding="utf-8")
-    if not (root / "PURSUITS.md").exists():
-        (root / "PURSUITS.md").write_text(_pursuits_example_text(), encoding="utf-8")
+    initialize_root_documents(root)
     _ensure_memory_gitignore(root)
     _ensure_runtime_gitignore(root / ".runtime")
     _ensure_git_repo(root)
@@ -210,20 +230,6 @@ def _normalize_profile_root(path: str | Path, *, base: Path | None = None) -> Pa
     return (parent / root).absolute()
 
 
-def _memory_example_text() -> str:
-    source_tree_seed = Path(__file__).resolve().parents[1] / "MEMORY.example.md"
-    if source_tree_seed.exists():
-        return source_tree_seed.read_text(encoding="utf-8")
-    return resources.files("rightmemory").joinpath("MEMORY.example.md").read_text(encoding="utf-8")
-
-
-def _pursuits_example_text() -> str:
-    source_tree_seed = Path(__file__).resolve().parents[1] / "PURSUITS.example.md"
-    if source_tree_seed.exists():
-        return source_tree_seed.read_text(encoding="utf-8")
-    return resources.files("rightmemory").joinpath("PURSUITS.example.md").read_text(encoding="utf-8")
-
-
 def _ensure_git_repo(root: Path) -> None:
     if (root / ".git").is_dir():
         return
@@ -244,7 +250,7 @@ def _ensure_git_author(root: Path) -> None:
 def _ensure_initial_memory_commit(root: Path) -> None:
     if _git(root, "rev-parse", "--verify", "HEAD", check=False).returncode == 0:
         return
-    memory_files = ["MEMORY.md", "PURSUITS.md"]
+    memory_files = [".gitignore", *STARTER_DOCUMENTS]
     memory_files.extend(sorted(path.name for path in root.glob("MEMORY_*.md")))
     memory_files.extend(
         sorted(path.name for path in root.glob("PURSUIT_*.md"))

@@ -23,6 +23,18 @@ class RetainedTextTests(unittest.TestCase):
         path.write_bytes(data)
         return path
 
+    def test_only_complete_example_blocks_outside_code_reduce_the_budget(self):
+        start = b"<!-- rightmemory:example:start -->\n"
+        end = b"<!-- rightmemory:example:end -->\n"
+        sample = start + b"Sample only.\n" + end
+        literal = b"```md\n" + sample + b"```\n"
+        path = self.write("learning/guidance/example.md", b"North.\n" + literal + b"South.\n")
+        expected = count_retained_text(self.root, "guidance")["retained_text_tokens"]
+        path.write_bytes(b"North.\n" + sample + literal + b"South.\n")
+        self.assertEqual(count_retained_text(self.root, "guidance")["retained_text_tokens"], expected)
+        path.write_bytes(b"North.\n" + start + literal + b"South.\n")
+        self.assertGreater(count_retained_text(self.root, "guidance")["retained_text_tokens"], expected)
+
     def test_counts_only_domain_owned_files_including_untracked_text_assets(self):
         self.write("MEMORY.md", b"hello\n")
         self.write("MEMORY_context.md", b" world")

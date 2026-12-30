@@ -18,6 +18,7 @@ from .graph import (
     build_graph_manifest,
     resolve_backing_reference,
     validate_item_id,
+    without_examples,
 )
 from .learning import (
     is_learning_path,
@@ -986,7 +987,10 @@ class MemoryTools:
 
     def _read_text(self, path: Path) -> str:
         with path.open("r", encoding="utf-8", newline="") as handle:
-            return handle.read()
+            text = handle.read()
+        if self.role == "retrieve" and path.suffix.lower() == ".md":
+            return without_examples(text, keep_line_numbers=True)
+        return text
 
     def _write_text(self, path: Path, text: str) -> None:
         with path.open("w", encoding="utf-8", newline="") as handle:

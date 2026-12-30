@@ -21,6 +21,7 @@ from .graph import (
     GraphManifest,
     build_graph_manifest,
     is_valid_item_id,
+    without_examples,
 )
 from .learning_retrieval import get_learning_source, is_learning_source_id
 from .shared_view_models import load_connections
@@ -186,7 +187,7 @@ class RetrieveSelectionRenderer:
         self,
         selection: RetrieveSelection,
     ) -> RenderedRetrieveSelection:
-        manifest = build_graph_manifest(self.memory_root)
+        manifest = build_graph_manifest(self.memory_root, include_examples=False)
 
         local_text, local_delivery = self._render_local(selection.ids, manifest)
         source_sections = self._render_sources(
@@ -232,7 +233,7 @@ class RetrieveSelectionRenderer:
         unchanged_only: bool = False,
     ) -> RetrieveSelection:
         """Return the currently selectable form of previously delivered coverage."""
-        manifest = build_graph_manifest(self.memory_root)
+        manifest = build_graph_manifest(self.memory_root, include_examples=False)
         local_ids = [
             item_id
             for item_id, version in delivered.local_items.items()
@@ -360,7 +361,7 @@ class RetrieveSelectionRenderer:
             delivered,
             unchanged_only=True,
         )
-        manifest = build_graph_manifest(self.memory_root)
+        manifest = build_graph_manifest(self.memory_root, include_examples=False)
         labels = [
             f"local item `{item_id}`"
             for item_id in current.ids
@@ -1114,7 +1115,7 @@ def _rstrip_newlines(text: str) -> str:
 
 def _read_text(path: Path) -> str:
     with path.open("r", encoding="utf-8", newline="") as handle:
-        return handle.read()
+        return without_examples(handle.read(), keep_line_numbers=True)
 
 
 def _safe_source_file(root: Path, path: Path) -> bool:

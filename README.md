@@ -233,15 +233,39 @@ Git setup, the runtime and skills. On supported platforms the Codex SDK supplies
 its matching Codex runtime. Claude CLI discovery supports native executables
 and, on Windows, standard npm `.cmd` wrappers with matching `.ps1` files.
 
+### Starter examples
+
+New stores and profiles include five editable examples. You and your agents
+can open them where you work. RightMemory never appends the examples to an
+Update or Maintain task.
+
+| Example | Location in your store |
+| --- | --- |
+| [Memory](MEMORY.example.md) | `MEMORY.md` |
+| [Pursuit](PURSUITS.example.md) | `PURSUITS.md` |
+| [Agent guidance](AGENT_GUIDANCE.example.md) | `learning/guidance/example.md` |
+| [Work experience](WORK_EXPERIENCE.example.md) | `learning/experiences/example.md` |
+| [Work skill](WORK_SKILL.example.md) | `learning/skills/example/SKILL.md` |
+
+Keep real content outside the marked blocks. Add your own Memory above the
+example, use the map editor for Pursuits, and give real guidance, experiences
+and skills their own files. The example branch in `PURSUITS.md` appears as
+Markdown code so the editor can add real directions and Focus entries safely.
+
+Retrieve and maintenance token counts skip paired `rightmemory:example` and
+`rightmemory:pursuit-example` blocks. The markers determine what gets skipped,
+so a file named `example.md` can contain real material outside the block.
+Agents reading the original files can still see the examples.
+
 ### Updating an existing store
 
 Use the [existing installation checklist](docs/INSTALL.md#existing-installations).
 Reuse the original mode and paths. Omit `--config` and all flags that depend on
 it. If an upgrade reveals incompatible state, see [Upgrading](docs/UPGRADING.md).
 
-A fresh root receives `MEMORY.md`, `PURSUITS.md` and the tracked `.gitignore`
-allowlist, then Git records the initial state. The root needs its own non-bare
-Git working tree outside other repositories. A valid existing Markdown store
+A fresh root records its starter documents and `.gitignore` allowlist in Git.
+The root needs its own non-bare Git working tree outside other repositories.
+A valid existing Markdown store
 without Git history gets an initial commit of the files as found. Reinstall
 preserves valid memory files and local settings. It leaves starter examples,
 schema upgrades and historical cleanup to the user and their agent.
@@ -758,10 +782,11 @@ receive `count_curation_tokens`. CLI-agent maintenance instructions supply a cou
 with `--config-root <active-root>` when content and configuration live separately.
 Counting is read-only and makes no model call.
 
-The count covers all text in the domain's writable files, including untracked edits
-and unreferenced backing files: ordinary Memory documents; guidance and its two
-correction collections; or experiences, skill documents, and text resources inside
-skill packages. Pending evidence, Pursuits, history, and root runtime state are
+The count covers text outside [marked examples](#starter-examples) in each
+domain's writable files, including untracked edits and unreferenced backing
+files. This includes ordinary Memory documents, guidance and its two correction
+collections, experiences, skill documents and text resources inside skill
+packages. Pending evidence, Pursuits, history, and root runtime state are
 outside these totals. Recognized binary assets are reported by path and byte size
 instead of charged as text. Owned links, unreadable files, and unsupported non-UTF-8
 files fail counting rather than silently disappearing from the total.
@@ -1224,6 +1249,9 @@ RightMemory/
 ├── install.ps1
 ├── MEMORY.example.md
 ├── PURSUITS.example.md
+├── AGENT_GUIDANCE.example.md
+├── WORK_EXPERIENCE.example.md
+├── WORK_SKILL.example.md
 ├── RIGHTMEMORY_EDIT_CORRECTIONS.example.md
 ├── rightmemory/
 │   ├── install_core.py
