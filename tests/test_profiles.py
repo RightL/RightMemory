@@ -177,6 +177,7 @@ class ProfileTests(unittest.TestCase):
     def test_fresh_profile_has_structure_without_search_results_or_map_entries(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = create_profile(Path(tempdir) / "default", "alpha").root
+            self.assertEqual(self._git(root, "status", "--short"), "")
             graph = build_graph_manifest(root)
             self.assertFalse(graph.errors)
             self.assertEqual(

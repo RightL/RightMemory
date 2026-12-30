@@ -238,7 +238,7 @@ def _ensure_git_author(root: Path) -> None:
 def _ensure_initial_memory_commit(root: Path) -> None:
     if _git(root, "rev-parse", "--verify", "HEAD", check=False).returncode == 0:
         return
-    memory_files = ["MEMORY.md", "PURSUITS.md"]
+    memory_files = [".gitignore", "MEMORY.md", "PURSUITS.md"]
     memory_files.extend(sorted(path.name for path in root.glob("MEMORY_*.md")))
     memory_files.extend(
         sorted(path.name for path in root.glob("PURSUIT_*.md"))
