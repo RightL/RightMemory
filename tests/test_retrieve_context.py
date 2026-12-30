@@ -6,7 +6,7 @@ from pathlib import Path
 
 from rightmemory.retrieve_context import (
     RetrieveContextStore,
-    _changed_root_memory_paths,
+    _changed_root_memory_files,
     load_daily_snapshot,
     root_memory_paths,
 )
@@ -120,9 +120,9 @@ class RetrieveContextPathTests(unittest.TestCase):
                 stdout=subprocess.PIPE,
             ).stdout.strip()
 
-            changed = _changed_root_memory_paths(root, old_commit, new_commit)
+            changed = _changed_root_memory_files(root, old_commit, new_commit)
 
-        self.assertEqual(changed, ["MEMORY_agent-corrections-design.md"])
+        self.assertEqual(list(changed), ["MEMORY_agent-corrections-design.md"])
 
 
 class RetrieveContextStoreTests(unittest.TestCase):

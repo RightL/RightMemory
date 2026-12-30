@@ -1,11 +1,13 @@
+<!-- rightmemory:example:start -->
+
 > This starter template is copied into a new RightMemory root during bootstrap.
 > Add real user/project Memory before this block, and do not treat sample nodes as user facts.
-> Requested `maintain-rightmemory` work may remove the block once real Memory provides a clear working structure. <!-- rightmemory:example:start -->
+> During Update or Maintain, remove this block and both markers once
+> real entries of the same kind can serve as examples.
 
 # Sample Project Graph — Example Domain {#sample-project-graph}
 
-> Replace this whole `#` section with your own domains. Canonical schema and module rules
-> live in the installed RightMemory package, not in this file.
+> Canonical schema and module rules live in the installed RightMemory package.
 
 ## Example Application {#sample-app} → [rel:sample-infra]
 

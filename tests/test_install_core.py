@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from rightmemory import install_core
 from rightmemory.install_core import InstallError, Installer, InstallConfig, _posix_data_home
+from rightmemory.retrieval_index import build_retrieval_corpus
 
 
 REPO_ROOT = Path(install_core.__file__).resolve().parents[1]
@@ -65,6 +66,7 @@ class InstallCoreTests(unittest.TestCase):
                         "--mode", mode, "--config", str(template), "--yes", str(memory), str(skills),
                     ]), 0)
                 register.assert_not_called()
+                self.assertFalse(build_retrieval_corpus(memory).entries)
                 self.assertEqual((memory / "rightmemory.toml").read_bytes(), template.read_bytes())
                 self.assertTrue((skills / "rightmemory-auto-orchestrator").is_dir())
 

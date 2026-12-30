@@ -19,6 +19,11 @@ Pursuit remains the user's direction map. Root `corrections.md` remains feedback
 
 ## What Changed
 
+Retrieve and maintenance counts now skip complete [starter example blocks](../README.md#starter-examples).
+Check any real entries you added inside the markers, especially Focus entries in
+an older `PURSUITS.md`. Move those entries outside the block to make them
+retrievable. Reinstall leaves existing files as found and adds no missing examples.
+
 [Install from a settings file](../README.md#install-from-a-settings-file)
 with `--config <settings.toml>` for a fresh store. Global Codex registration
 now requires explicit `--codex-mcp`. Reinstall with the same mode and paths

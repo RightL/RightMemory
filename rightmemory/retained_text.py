@@ -9,6 +9,7 @@ from functools import cache
 from importlib import metadata, resources
 from pathlib import Path
 
+from .graph import without_examples
 from .learning import LEARNING_DOMAINS, LEARNING_DIRECTORY, curation_owner
 
 _ENCODING = "o200k_base"
@@ -140,7 +141,7 @@ def count_retained_text(memory_root: Path, domain: str) -> dict:
     """Count each owned UTF-8 file separately with the bundled o200k_base encoding.
 
     Recognized binary formats and opaque .bin assets are listed by path and byte size.
-    This measure counts local file text, including markup, for a curation budget.
+    Count local file text and markup outside marked Markdown examples.
     """
     if domain not in LEARNING_DOMAINS:
         raise ValueError(f"Unknown curation domain: {domain!r}")
@@ -159,6 +160,8 @@ def count_retained_text(memory_root: Path, domain: str) -> dict:
             binary_assets.append({"path": relative, "bytes": len(data)})
             continue
         normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        if relative.lower().endswith(".md"):
+            normalized = without_examples(normalized)
         tokens_by_file[relative] = len(_encoding().encode_ordinary(normalized))
     return {
         "domain": domain,

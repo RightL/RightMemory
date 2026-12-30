@@ -243,6 +243,23 @@ class LearningServiceTests(IsolatedWriteTestBase):
         ):
             yield
 
+    def test_only_native_handoffs_prepare_the_role_and_budget_outside_the_runtime(self):
+        task = self.service.begin(mode="maintain", scope="Check existing material")
+        task_id = task["task_id"]
+        worktree = Path(task["worktree"])
+        with (
+            patch("rightmemory.prompt.build_cli_agent_instructions", return_value="") as build,
+            patch("rightmemory.learning_service.domain_budget", return_value={}) as count,
+            self._configured_executor(lambda *_: "No change"),
+        ):
+            self.service.run_child(task_id, "guidance")
+            build.assert_not_called()
+            count.assert_not_called()
+
+            self.service.begin_child(task_id, "memory")
+            build.assert_called_once_with(worktree, "update", curation_mode="maintain")
+            count.assert_called_once_with(worktree, "memory", state_root=self.service.memory_root)
+
     def test_native_begin_is_model_free_and_reuses_a_durable_task(self):
         candidate_id = self._submit()
         with (self.root / "rightmemory.toml").open("a", encoding="utf-8") as handle:

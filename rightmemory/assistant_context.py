@@ -40,7 +40,7 @@ def prepare_retrieve_context(
         )
     with MemoryWriteLock(root):
         file_views = pull_all_file_views(root)
-        manifest = build_graph_manifest(root)
+        manifest = build_graph_manifest(root, include_examples=False)
         mf_imports = _mf_import_directories(root, manifest)
         memory_commit = current_memory_head(root)
         source_files = set(manifest.files)

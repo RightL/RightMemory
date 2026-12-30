@@ -1,11 +1,9 @@
-> This starter template is copied into a new RightMemory root during bootstrap.
-> Replace the example through the map editor or an explicit map-maintenance request.
-> It is illustrative, not user state. <!-- rightmemory:pursuit-example:start -->
-
 # Pursuits
 
-## Focus
+> This fictional branch illustrates the map structure. Add real directions
+> through the map editor or below the Focus section. <!-- rightmemory:pursuit-example:start -->
 
+```markdown
 ## Example Application {#sample-pursuit-application}
 
 Work starts from the application's repository and its current design document.
@@ -17,5 +15,8 @@ experiments, and test results stay in the repository.
 Understand what makes a release safe and useful to the people using the application.
 
 ### Simpler Onboarding {#sample-pursuit-onboarding}
+```
 
 <!-- rightmemory:pursuit-example:end -->
+
+## Focus

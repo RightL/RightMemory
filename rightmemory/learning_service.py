@@ -521,19 +521,22 @@ class LearningService:
                 "index": _index_signature(task.worktree), "instructions": instructions,
             }
             mode = record["input"]["mode"]
-            text = self._curation_context(record, domain, standalone=_standalone) + f"\n\n{instructions}\n"
-            if not _standalone:
-                canonical = build_cli_agent_instructions(task.worktree, DOMAIN_ROLES[domain], curation_mode=mode)
-                text = (
-                    f"{canonical}\n\n{text}\nDo your assigned domain work yourself, without further delegation. "
-                    "Edit only your assigned files in the shared worktree and return your findings. "
-                    "Leave Git writes and publication to the parent.\n"
+            # Configured workers get their role and budget from their runtime.
+            # A native handoff must supply both in the task file itself.
+            text = ""
+            if _executor == "native":
+                text = build_cli_agent_instructions(task.worktree, DOMAIN_ROLES[domain], curation_mode=mode) + "\n\n"
+            text += f"{self._curation_context(record, domain, standalone=_standalone)}\n\n{instructions}\n"
+            text += (
+                "\nDo your assigned domain work yourself, without further delegation. "
+                "Edit only your assigned files in the shared worktree and return your findings. "
+                "Leave Git writes and publication to the parent.\n"
+            )
+            if _executor == "native" and mode == "maintain":
+                text += "\nMaintenance budget:\n" + json.dumps(
+                    domain_budget(task.worktree, domain, state_root=self.memory_root), ensure_ascii=False,
                 )
-                if mode == "maintain":
-                    text += "\nMaintenance budget:\n" + json.dumps(
-                        domain_budget(task.worktree, domain, state_root=self.memory_root), ensure_ascii=False,
-                    )
-                    text += "\nCount with: " + rightmemory_command(self._argv("count", "--task", task_id, "--domain", domain))
+                text += "\nCount with: " + rightmemory_command(self._argv("count", "--task", task_id, "--domain", domain))
             path.write_text(text, encoding="utf-8")
             record["children"][domain] = child
             self._save_task(record)

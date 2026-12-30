@@ -173,7 +173,8 @@ rightmemory status
 
 Report the root, client, maintenance choice, models, checks passed and anything
 unverified. Say “provider default” for an unspecified model. A new store has
-starter examples. Leave them intact unless the user requested personalization.
+[starter examples](../README.md#starter-examples). Leave them intact unless
+the user requested personalization. Write real content outside the markers.
 
 ### Check existing role settings
 

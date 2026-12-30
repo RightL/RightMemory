@@ -71,6 +71,20 @@ class LearningRetrievalTests(IsolatedWriteTestBase):
         )
         self.assertEqual(set(self.renderer.render(selection).delivery.complete_sources), {source_id})
 
+    def test_marked_learning_blocks_do_not_mask_other_material_or_shift_source_lines(self):
+        sample = "<!-- rightmemory:example:start -->\nIllustration.\n<!-- rightmemory:example:end -->\n"
+        self._write("learning/guidance/mixed.md", sample + "Compare elevations.\n")
+        self._write("learning/experiences/log.md", sample)
+        self._write("learning/skills/survey/SKILL.md", sample)
+        self.assertEqual(search_learning_sources(self.root, "Illustration").total, 0)
+        self.assertEqual(search_learning_sources(self.root, "elevations").total, 1)
+        for source_id in ("L#experiences/log.md", "L#skills/survey/SKILL.md"):
+            with self.assertRaises(RetrieveSelectionError):
+                self.renderer.render(self._select(source_id))
+        source = SourceSelection(source_id="L#guidance/mixed.md", ranges=[LineRange(start=4, end=4)])
+        result = self.renderer.render(RetrieveSelection(sources=[source]))
+        self.assertEqual([(part.start, part.end) for part in result.delivery.ranges], [(4, 4)])
+
     def test_guidance_ranges_are_selectable_and_tracked(self):
         self._write("learning/guidance/example.md", "# Scope\n\nFirst.\nSecond.\n")
         source_id = "L#guidance/example.md"

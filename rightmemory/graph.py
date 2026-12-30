@@ -43,6 +43,9 @@ FOCUS_REFERENCE_RE = re.compile(rf"^\s*-\s+`({ITEM_ID_PATTERN})`\s*$")
 FOCUS_CANDIDATE_RE = re.compile(r"^\s*-\s+`([^`]+)`(?:\s|$)")
 HEADING_RE = re.compile(r"^(#+)\s+")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+EXAMPLE_MARKER_RE = re.compile(
+    r"^(?:>.*?\s+)?<!-- rightmemory:((?:pursuit-)?example):(start|end) -->\s*$"
+)
 
 MEMORY_DETAIL_FILE_RE = re.compile(rf"^MEMORY_{ITEM_ID_PATTERN}\.md$")
 MEMORY_SKILL_FILE_RE = re.compile(rf"^MEMORY_SKILL_{ITEM_ID_PATTERN}\.md$")
@@ -53,6 +56,39 @@ MEMORY_ONLY_ANCHOR_KINDS = {"M#", "S#", "MF#", "MQ#"}
 TERMINAL_HEADING_KINDS = {"F#", "M#", "S#", "MF#", "MQ#"}
 
 BlockKey = tuple[Path, int]
+
+
+def without_examples(text: str, *, keep_line_numbers: bool = False) -> str:
+    """Omit complete starter blocks. Keep literal Markdown and unmatched markers intact."""
+    if "<!-- rightmemory:" not in text:
+        return text
+    lines = text.splitlines(keepends=True)
+    fence = ""
+    start = None
+    for index, line in enumerate(lines):
+        match = FENCE_RE.match(line)
+        if match:
+            delimiter = match[1]
+            if not fence:
+                fence = delimiter
+            elif delimiter.startswith(fence):
+                fence = ""
+            continue
+        if fence or not (marker := EXAMPLE_MARKER_RE.fullmatch(line)):
+            continue
+        kind, boundary = marker.groups()
+        if boundary == "start":
+            first = index
+            # A marker at the end of a quoted introduction covers the whole quote.
+            if line.startswith(">"):
+                while first and lines[first - 1].startswith(">"):
+                    first -= 1
+            start = (kind, first)
+        elif start and start[0] == kind:
+            for pos in range(start[1], index + 1):
+                lines[pos] = "\n" if keep_line_numbers else ""
+            start = None
+    return "".join(lines)
 
 
 def is_valid_item_id(value: str) -> bool:
@@ -342,9 +378,10 @@ class _ParseProfile:
     allowed_memory_kinds: frozenset[str]
     allow_focus: bool
     require_addressed_body: bool
+    include_examples: bool = True
 
 
-def build_graph_manifest(memory_root: Path) -> GraphManifest:
+def build_graph_manifest(memory_root: Path, *, include_examples: bool = True) -> GraphManifest:
     root = Path(memory_root).resolve()
     profile = _ParseProfile(
         name="local",
@@ -353,6 +390,7 @@ def build_graph_manifest(memory_root: Path) -> GraphManifest:
         allowed_memory_kinds=frozenset({"#", "F#", "M#", "S#", "MF#", "MQ#"}),
         allow_focus=True,
         require_addressed_body=False,
+        include_examples=include_examples,
     )
     return _build_manifest(root, profile)
 
@@ -427,6 +465,8 @@ def _load_document(
         return existing.root_key
 
     text = _read_text(resolved)
+    if not profile.include_examples:
+        text = without_examples(text, keep_line_numbers=True)
     lines = tuple(text.splitlines())
     root_key = (resolved, 0)
     root_block = DocumentBlock(

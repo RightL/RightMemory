@@ -761,8 +761,7 @@ def _turn_prompt(
 
             budget = domain_budget(memory_root, domain, state_root=config_root)
             instructions += (
-                f"\n\nRetained-text budget for {domain}: {budget['retained_text_tokens']:,} of "
-                f"{budget['token_limit']:,} {budget['encoding']} tokens. "
+                f"\n\nMaintenance budget:\n{json.dumps(budget, ensure_ascii=False)}\n"
                 f"Recount edited state with {command}."
             )
     return f"{instructions}\n\n{caller}"
