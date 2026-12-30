@@ -1735,8 +1735,9 @@ class RightMemoryRuntime:
                 f"{budget['retained_text_tokens']:,} of {budget['token_limit']:,} "
                 f"{budget['encoding']} tokens. Use count_curation_tokens to recount edited state.\n"
             )
+        model = build_model(self.config)
         kwargs: dict[str, Any] = {
-            "model": build_model(self.config),
+            "model": model,
             "instructions": instructions,
             "tools": self._agent_tools(),
             "retries": self.config.max_tool_retries,
@@ -1745,7 +1746,8 @@ class RightMemoryRuntime:
             from .curation_harness import curation_capabilities
 
             kwargs["capabilities"] = curation_capabilities(
-                self.tools, recount=self.count_curation_tokens if self._curation_mode == "maintain" else None,
+                self.tools, context_window=model.context_window,
+                recount=self.count_curation_tokens if self._curation_mode == "maintain" else None,
                 trace=self._trace if self.config.debug_trace else None,
             )
         if self.config.role == "retrieve":

@@ -9,6 +9,8 @@ from unittest.mock import patch
 from pydantic_ai.exceptions import ModelContextWindowExceededError
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.profiles import ModelProfile
+from pydantic_ai.usage import RequestUsage
 
 from rightmemory.config import CURATION_PARENT_ROLE, RuntimeConfig
 from rightmemory.curation_budget import domain_budget
@@ -108,6 +110,35 @@ class CurationHarnessTests(unittest.TestCase):
                 [call("edit_file", path=name, old_text="Original", new_text="Revised")],
             ])
             self.assertEqual((self.root / name).read_text(encoding="utf-8"), "Revised")
+
+    def test_long_update_compacts_with_its_own_model_before_overflow(self):
+        source = self.root / "learning/guidance/field.md"
+        source.parent.mkdir(parents=True)
+        source.write_text("Birds in spring\n" * 8000, encoding="utf-8")
+        config = RuntimeConfig(role="update", memory_root=self.root, model_id="fixture")
+
+        # The same workload fills the default window but fits a larger known window.
+        for window, expected in [(None, 1), (131_072, 0)]:
+            with self.subTest(window=window):
+                pages = summaries = 0
+
+                def respond(_messages, info):
+                    nonlocal pages, summaries
+                    if not info.function_tools:
+                        summaries += 1
+                        return ModelResponse(parts=[TextPart("Seasonal observations reviewed.")])
+                    if pages == 10:
+                        return ModelResponse(parts=[TextPart("Done")])
+                    read = call("read_learning", source_id="L#guidance/field.md", offset=pages * 12_000)
+                    pages += 1
+                    return ModelResponse(parts=[read], usage=RequestUsage(input_tokens=pages * 5_500))
+
+                model = FunctionModel(respond, profile=ModelProfile(context_window=window))
+                with patch("rightmemory.runtime.build_model", return_value=model):
+                    runtime = RightMemoryRuntime(config, curation_mode="update", curation_task_id="task")
+                self.addCleanup(runtime.cleanup)
+                runtime.agent.run_sync("Review", usage_limits=runtime._usage_limits())
+                self.assertEqual((pages, summaries), (10, expected))
 
     def test_overflow_after_document_reads_resumes_without_replaying_writes(self):
         names = [f"MEMORY_Bird{i}.md" for i in range(5)]

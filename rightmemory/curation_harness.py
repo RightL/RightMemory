@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic_ai import ModelRetry
-from pydantic_ai.capabilities import Hooks
+from pydantic_ai.capabilities import CompactionThreshold, Hooks
 from pydantic_ai.messages import InstructionCapabilityPart, OperatorSource, OperatorText
 from pydantic_ai_harness import FileSystem, ReportRemainingBudget
-from pydantic_ai_harness.compaction import ClearToolResults
+from pydantic_ai_harness.compaction import ClearToolResults, SummarizingCompaction
 from pydantic_ai_harness.file_system import Replacement
 
 from .learning import curation_owner
@@ -23,6 +23,7 @@ _DOCUMENTS = (
     "MEMORY.md", "MEMORY_*.md", "PURSUITS.md", "PURSUIT_*.md", "corrections.md",
     "learning/guidance/*.md", "learning/experiences/*.md", "learning/skills/*/*",
 )
+_DEFAULT_CONTEXT_WINDOW = 65_536
 _READ_TOOLS = ("list_files", "grep", "read_file")
 _FILE_TOOLS = (*_READ_TOOLS, "edit_file")
 
@@ -47,7 +48,7 @@ def _edit_args(tools: MemoryTools, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def curation_capabilities(
-    tools: MemoryTools, *, recount: Callable[[str], dict[str, Any]] | None,
+    tools: MemoryTools, *, context_window: int | None, recount: Callable[[str], dict[str, Any]] | None,
     trace: Callable[..., None] | None,
 ) -> list:
     files = FileSystem(
@@ -111,6 +112,12 @@ def curation_capabilities(
             changed.clear()
             return request_context
 
-    # Recover from a reported context overflow by clearing older document reads.
-    # Evidence, edits and the children's findings stay available for review.
-    return [files, hooks, ReportRemainingBudget(), ClearToolResults(tools=_READ_TOOLS)]
+    window = context_window or _DEFAULT_CONTEXT_WINDOW
+    summary = SummarizingCompaction(keep_tokens=window // 4)
+    return [
+        files, hooks, ReportRemainingBudget(),
+        CompactionThreshold(context_window=window, capability=summary),
+        summary,
+        # An early provider overflow can leave too little history to summarize.
+        ClearToolResults(tools=_READ_TOOLS),
+    ]

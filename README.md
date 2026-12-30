@@ -694,12 +694,12 @@ its own files. A batch of replacements in one file succeeds together or
 leaves the file unchanged. The parent reviews the combined changes, can
 correct files in the selected domains, and owns validation and Git writes.
 
-The standalone agent tracks its remaining model requests. If the provider
-reports a context overflow that Pydantic AI recognizes, Harness can clear
-older `list_files`, `grep` and `read_file` results and retry. It keeps the
-three most recent results across these tools, candidate evidence, edits
-and domain reports. This step makes no summary call. A run can still fail
-if the remaining context is too large or the request budget runs out.
+Standalone Update and Maintenance automatically compact long runs.
+When the next request would use over $85\%$ of the model's context window,
+the same model summarizes earlier work and keeps recent messages intact.
+If the window size is unknown, RightMemory assumes 65,536 tokens. Summary
+requests count toward the agent's request budget. Compaction changes only
+what the model sees in subsequent requests, leaving stored files untouched.
 
 **Fresh installs with `--config` enable automatic maintenance by default.**
 Reinstalling preserves your store's `rightmemory.toml`. If you configure it

@@ -165,12 +165,12 @@ use their own file tools, with assigned ownership and parent review.
 A whole-worktree comparison cannot attribute edits to one worker while others are
 editing, so publication validates the combined result against the requested scope.
 
-The model context window, request limit and retained-text ceilings serve
-different purposes. A provider can reject a long input while requests remain.
-On that error, the standalone agent can discard older document lookups
-because it can repeat them against the draft. It keeps evidence, domain
-reports and review results available in their original form. This also works
-with local models whose window size is unknown to the client.
+Long curation runs can fill the model's context with evidence alone.
+Harness asks the current model to summarize older messages as the window
+fills, keeping roughly a quarter of the window for recent work in full.
+The default window lets local models use this trigger without extra setup.
+If a provider reports an earlier overflow and a summary is unavailable,
+Harness can still clear older document lookups and retry.
 
 Native Retrieve prepares access to real source files and a compact learning index,
 then returns an attributed handoff with native file tools. This shares storage and
