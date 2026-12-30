@@ -1726,9 +1726,8 @@ class RightMemoryRuntime:
         if self._curation_mode == "maintain" and self.config.role in DOMAIN_ROLES.values():
             budget = self.count_curation_tokens()
             instructions += (
-                f"\n\nRetained-text budget for {budget['domain']}: "
-                f"{budget['retained_text_tokens']:,} of {budget['token_limit']:,} "
-                f"{budget['encoding']} tokens. Use count_curation_tokens to recount edited state.\n"
+                f"\n\nMaintenance budget:\n{json.dumps(budget, ensure_ascii=False)}\n"
+                "Use count_curation_tokens to recount edited state.\n"
             )
         kwargs: dict[str, Any] = {
             "model": build_model(self.config),
