@@ -1,4 +1,8 @@
-> Fictional skill. Give each real skill its own directory under `learning/skills/`. <!-- rightmemory:example:start -->
+<!-- rightmemory:example:start -->
+
+> Fictional skill. Give each real skill its own directory under `learning/skills/`.
+> During Update or Maintain, remove this block and both markers once
+> real entries of the same kind can serve as examples.
 
 # Check a paginated API change against a cached client
 

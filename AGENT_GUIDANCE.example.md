@@ -1,4 +1,8 @@
-> Fictional guidance. Write real guidance in a separate file in this directory. <!-- rightmemory:example:start -->
+<!-- rightmemory:example:start -->
+
+> Fictional guidance. Write real guidance in a separate file in this directory.
+> During Update or Maintain, remove this block and both markers once
+> real entries of the same kind can serve as examples.
 
 # Comparing release options
 

@@ -1,4 +1,8 @@
-> Fictional work experience. Record real experiences in separate files in this directory. <!-- rightmemory:example:start -->
+<!-- rightmemory:example:start -->
+
+> Fictional work experience. Record real experiences in separate files in this directory.
+> During Update or Maintain, remove this block and both markers once
+> real entries of the same kind can serve as examples.
 
 # An older client stopped after the first page
 
