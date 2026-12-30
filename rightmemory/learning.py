@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path, PurePosixPath
 
 from .git_storage import (
@@ -497,19 +497,36 @@ def learning_write_path(domain: str, relative_path: str) -> bool:
     )
 
 
-def _read_processed_receipt(path: Path) -> _Receipt | str:
-    try:
-        mode = path.lstat().st_mode
-        if stat.S_ISLNK(mode):
-            raise ValueError("must not be a symbolic link")
-        if not stat.S_ISREG(mode):
-            raise ValueError("must be a regular file")
-        receipt = _parse_receipt(_parse_json(path.read_text(encoding="utf-8")))
-        if receipt.candidate_id != path.stem:
-            raise ValueError("filename does not match receipt identity")
-        return receipt
-    except (OSError, UnicodeError, ValueError) as exc:
-        return str(exc)
+def _load_processed_receipts(root: Path, paths: list[Path], state: LearningState) -> None:
+    # Domains often store identical receipts. Reuse parsed bytes within this scan
+    # while checking each file's type and name independently.
+    @cache
+    def parse(raw: bytes) -> _Receipt:
+        return _parse_receipt(_parse_json(raw.decode("utf-8")))
+
+    def read_receipt(path: Path) -> _Receipt | str:
+        try:
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                raise ValueError("must not be a symbolic link")
+            if not stat.S_ISREG(mode):
+                raise ValueError("must be a regular file")
+            receipt = parse(path.read_bytes())
+            if receipt.candidate_id != path.stem:
+                raise ValueError("filename does not match receipt identity")
+            return receipt
+        except (OSError, UnicodeError, ValueError) as exc:
+            return str(exc)
+
+    # Overlap cold Windows file opens. Only the caller updates state, in traversal order.
+    parallel = os.name == "nt" and len(paths) >= 64
+    with ThreadPoolExecutor(max_workers=12) if parallel else nullcontext() as pool:
+        read = pool.map if pool else map
+        for path, receipt in zip(paths, read(read_receipt, paths), strict=True):
+            if isinstance(receipt, str):
+                state.errors.append(f"{path.relative_to(root).as_posix()}: {receipt}")
+            else:
+                state.receipts[path.parent.name][receipt.candidate_id] = receipt
 
 
 def _read_state(root: Path) -> LearningState:
@@ -523,9 +540,6 @@ def _read_state(root: Path) -> LearningState:
     def visit(path: Path) -> None:
         relative = path.relative_to(root).as_posix()
         parts = _path_parts(relative)
-        if parts and _is_receipt_path(parts):
-            receipt_files.append(path)
-            return
         try:
             mode = path.lstat().st_mode
             if stat.S_ISLNK(mode):
@@ -536,7 +550,10 @@ def _read_state(root: Path) -> LearningState:
                 if len(parts) == 3 and parts[1] == "skills":
                     skill_directories.add(parts[2])
                 for child in sorted(path.iterdir(), key=lambda item: item.name):
-                    visit(child)
+                    if _is_receipt_path((*parts, child.name)):
+                        receipt_files.append(child)
+                    else:
+                        visit(child)
                 return
             if not stat.S_ISREG(mode):
                 raise ValueError("must be a regular file")
@@ -581,16 +598,7 @@ def _read_state(root: Path) -> LearningState:
             state.errors.append(f"{relative}: {exc}")
 
     visit(learning_root)
-    # Overlap cold Windows file opens. Only the caller updates the state,
-    # in traversal order, before the same cross-file checks on every platform.
-    parallel = os.name == "nt" and len(receipt_files) >= 64
-    with ThreadPoolExecutor(max_workers=12) if parallel else nullcontext() as pool:
-        read = pool.map if pool else map
-        for path, receipt in zip(receipt_files, read(_read_processed_receipt, receipt_files), strict=True):
-            if isinstance(receipt, str):
-                state.errors.append(f"{path.relative_to(root).as_posix()}: {receipt}")
-            else:
-                state.receipts[path.parent.name][receipt.candidate_id] = receipt
+    _load_processed_receipts(root, receipt_files, state)
     for slug in sorted(skill_directories):
         path = root / LEARNING_DIRECTORY / "skills" / slug / "SKILL.md"
         if path not in state.curated_files:

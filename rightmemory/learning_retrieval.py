@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from .learning import learning_curated_files, list_learning_candidates
+from .learning import read_learning_state
 
 
 LEARNING_SOURCE_RE = re.compile(
@@ -52,8 +52,9 @@ def is_learning_source_id(source_id: str) -> bool:
 def learning_sources(memory_root: Path) -> dict[str, LearningSource]:
     """Return real, regular sources; processed receipts are never retrieval content."""
     root = Path(memory_root).resolve()
+    state = read_learning_state(root)
     sources: dict[str, LearningSource] = {}
-    for candidate in list_learning_candidates(root):
+    for candidate in state.pending():
         relative = f"candidates/{candidate.candidate_id}.json"
         source_id = "L#" + quote(relative, safe="/-._")
         sources[source_id] = LearningSource(
@@ -65,10 +66,7 @@ def learning_sources(memory_root: Path) -> dict[str, LearningSource]:
             whole_only=True,
             submitted_at=candidate.submitted_at,
         )
-    for path in learning_curated_files(root):
-        path = Path(path)
-        if not path.is_absolute():
-            path = root / path
+    for path in state.curated_files:
         if path.suffix.lower() != ".md":
             continue
         relative = path.relative_to(root / "learning").as_posix()

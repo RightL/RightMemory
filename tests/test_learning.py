@@ -393,9 +393,15 @@ class LearningPathSafetyTests(unittest.TestCase):
             for domain in LEARNING_DOMAINS:
                 self._write(f"learning/processed/{domain}/{key}.json", json.dumps(record).encode())
         self.assertEqual(len(learning_files(self.root)), 24 * len(LEARNING_DOMAINS))
+        misplaced = f"learning/processed/guidance/{'f' * 64}.json"
+        self._write(misplaced, json.dumps(record).encode())
+        wrong_encoding = f"learning/processed/skills/{key}.json"
+        self._write(wrong_encoding, json.dumps(record).encode("utf-16"))
         damaged = f"learning/processed/memory/{key}.json"
         self._write(damaged, b"{}")
         errors = learning_validation_errors(self.root)
+        self.assertTrue(any(misplaced in error and "filename does not match" in error for error in errors))
+        self.assertTrue(any(wrong_encoding in error for error in errors))
         self.assertTrue(any(damaged in error for error in errors))
         self.assertTrue(any(key in error and "missing unprocessed evidence" in error for error in errors))
         with self.assertRaises(ValueError):

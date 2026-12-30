@@ -224,6 +224,29 @@ class SyncCommandTests(SyncTestBase):
         self.assertEqual(state["last_remote_check_attempt_at"], checked_at.isoformat())
         self.assertEqual(state["last_successful_remote_check_at"], checked_at.isoformat())
 
+    def test_retrieve_refresh_rejects_invalid_local_learning(self):
+        relative = f"learning/processed/memory/{'a' * 64}.json"
+        receipt = self.device / relative
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text("{}", encoding="utf-8")
+        self._git(self.device, "add", "-f", relative)
+        self._git(self.device, "commit", "-m", "invalid receipt")
+
+        result = SyncManager(SyncConfig(memory_root=self.device, enabled=True)).refresh_for_retrieve()
+
+        self.assertEqual(result.status, "error")
+        self.assertEqual(result.files, [relative])
+
+    def test_retrieve_refresh_reports_malformed_corrections_as_a_conflict(self):
+        (self.device / "corrections.md").write_text("## Incomplete entry\n", encoding="utf-8")
+        self._git(self.device, "add", "corrections.md")
+        self._git(self.device, "commit", "-m", "incomplete correction")
+
+        result = SyncManager(SyncConfig(memory_root=self.device, enabled=True)).refresh_for_retrieve()
+
+        self.assertEqual(result.status, "conflict")
+        self.assertIn("corrections.md", result.files)
+
     def test_retrieve_refresh_defers_push_for_local_ahead_commit(self):
         (self.device / "PURSUITS.md").write_text(
             "# Pursuits\n\n## Local work {#local-work}\n",
