@@ -51,7 +51,7 @@ class InstallCoreTests(unittest.TestCase):
             with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 template = root / "settings.toml"
-                template.write_text(source + '[curation.maintenance]\nmode="off"\n', encoding="utf-8")
+                template.write_text(source + '[curation.maintenance]\nenabled=false\n', encoding="utf-8")
                 memory = root / "memory"
                 skills = root / "skills"
                 with (
@@ -78,7 +78,7 @@ class InstallCoreTests(unittest.TestCase):
                     installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                     installer.memory_root.mkdir()
                     (installer.memory_root / "rightmemory.toml").write_bytes(b"# personal config\n")
-                setup = InstallConfig(root / "settings.toml", "automatic", yes=True, check_writes=False, codex_mcp=True)
+                setup = InstallConfig(root / "settings.toml", maintenance=True, yes=True, check_writes=False, codex_mcp=True)
                 setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
                 before = _snapshot(root)
                 with (
@@ -93,7 +93,7 @@ class InstallCoreTests(unittest.TestCase):
     def test_config_preflight_refuses_bad_config_or_consent_before_writes(self):
         cases = (
             (SERVICE_CONFIG + "\n[curation.batch]\ntrigger_candidates = -1\n", ValueError),
-            (SERVICE_CONFIG + "\n[curation.maintenance]\nmode = 'automatic'\n", InstallError),
+            (SERVICE_CONFIG + "\n[curation.maintenance]\nenabled = false\n", InstallError),
             (SERVICE_CONFIG + "\n[sync]\nenabled = true\n", InstallError),
             (SERVICE_CONFIG.replace("retrieve.decision", "retrieve.filter"), ValueError),
             (SERVICE_CONFIG, InstallError),  # valid configuration, declined confirmation
@@ -101,7 +101,7 @@ class InstallCoreTests(unittest.TestCase):
         for template, error in cases:
             with self.subTest(template=template), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                setup = InstallConfig(root / "settings.toml", "review", yes=False, check_writes=False, codex_mcp=True)
+                setup = InstallConfig(root / "settings.toml", maintenance=True, yes=False, check_writes=False, codex_mcp=True)
                 setup.template.write_text(template, encoding="utf-8")
                 installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                 with (
@@ -114,13 +114,43 @@ class InstallCoreTests(unittest.TestCase):
                 self.assertEqual(confirm.call_count, int(template == SERVICE_CONFIG))
                 self.assertEqual(list(root.iterdir()), [setup.template])
 
+    def test_automatic_maintenance_requires_opt_in_at_setup(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
+            template = Path(tmp) / "settings.toml"
+            template.write_text(SERVICE_CONFIG, encoding="utf-8")
+            interactive = InstallConfig(template, maintenance=False, yes=False, check_writes=False)
+            unattended = InstallConfig(template, maintenance=False, yes=True, check_writes=False)
+            enabled = InstallConfig(template, maintenance=True, yes=True, check_writes=False)
+            with patch("builtins.input", return_value=""):
+                result = install_core._read_install_config(interactive, "cli-agent")
+                self.assertFalse(tomllib.loads(result)["curation"]["maintenance"]["enabled"])
+            with patch("builtins.input", side_effect=AssertionError):
+                result = install_core._read_install_config(enabled, "cli-agent")
+                self.assertEqual(tomllib.loads(result)["curation"]["maintenance"], {"enabled": True, "weekly": False})
+                template.write_bytes(result.encode("utf-8"))
+                with self.assertRaises(InstallError):
+                    install_core._read_install_config(unattended, "cli-agent")
+                self.assertEqual(install_core._read_install_config(enabled, "cli-agent"), result)
+
+    def test_reinstall_refuses_incompatible_maintenance_config_before_stopping_worker(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
+            root = Path(tmp)
+            installer = self._existing_installer(root, "cli-agent")
+            path = installer.memory_root / "rightmemory.toml"
+            path.write_text('[curation.maintenance]\nmode = "review"\n', encoding="utf-8")
+            before = _snapshot(root)
+            with patch.object(installer, "_curation_install_boundary") as boundary, self.assertRaises(ValueError):
+                installer.run()
+            boundary.assert_not_called()
+            self.assertEqual(_snapshot(root), before)
+
     def test_config_setup_protects_concurrent_codex_changes_before_and_after_bootstrap(self):
         for late in (False, True):
             with self.subTest(late=late), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 codex = root / "codex"
                 codex.mkdir()
-                setup = InstallConfig(root / "settings.toml", "review", yes=True, check_writes=False, codex_mcp=True)
+                setup = InstallConfig(root / "settings.toml", maintenance=False, yes=True, check_writes=False, codex_mcp=True)
                 setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
                 installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                 settings = codex / "config.toml"
@@ -171,7 +201,7 @@ class InstallCoreTests(unittest.TestCase):
                     path = memory / "rightmemory.toml"
                     data = tomllib.loads(path.read_text(encoding="utf-8"))
                     self.assertEqual(data["curation"]["maintenance"], {
-                        "mode": "automatic" if automatic else "review", "weekly": False,
+                        "enabled": automatic, "weekly": False,
                     })
                     self.assertEqual(data["update"]["agent_cli"]["model"], "example-writer")
                     self.assertEqual(
@@ -190,7 +220,7 @@ class InstallCoreTests(unittest.TestCase):
     def test_config_setup_rechecks_new_root_after_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            setup = InstallConfig(root / "settings.toml", "review", yes=False, check_writes=False, codex_mcp=True)
+            setup = InstallConfig(root / "settings.toml", maintenance=True, yes=False, check_writes=False, codex_mcp=True)
             setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
             installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
             memory = installer.memory_root / "MEMORY.md"

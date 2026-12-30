@@ -6,7 +6,8 @@ set -u
 for argument in "$@"; do
   if [ "$argument" = "-h" ] || [ "$argument" = "--help" ]; then
     echo "Usage: ./install.sh [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]"
-    echo "Setup: ./install.sh --mode cli-agent|standalone --config <settings.toml> [--codex-mcp] [--maintenance review|automatic] [--yes] [--check-writes] [<memory-root> <skills-target>]"
+    echo "Setup: ./install.sh --mode cli-agent|standalone --config <settings.toml> [--codex-mcp] [--maintenance] [--yes] [--check-writes] [<memory-root> <skills-target>]"
+    echo "--maintenance enables automatic maintenance. It defaults to off."
     echo "--yes accepts the selected settings. --check-writes tests CLI agents on a disposable store."
     exit 0
   fi

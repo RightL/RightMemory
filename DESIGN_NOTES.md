@@ -99,22 +99,23 @@ proceeds without waiting for another batch to accumulate.
 The settings file selects models and optional retrieval services independently
 of the host application. Registering one store across all Codex projects is
 a separate choice because it changes global settings. The preview identifies
-services that receive source text. Each user can choose whether maintenance
-may edit or delete content automatically.
+services that receive source text. Automatic maintenance can edit or delete
+stored information, so each user must opt in. Retrieval never asks for
+maintenance approval.
 
 A configured parent runs domain work through the configured role backends.
 Using a host subagent here could bypass the chosen model or reasoning effort.
-Native parents retain host delegation. Approval reminders identify the store
-that triggered them so a project profile cannot redirect the cleanup.
+Native parents retain host delegation.
 
 The existing configured worker owns maintenance readiness. Retrieval supplies
 the published commit it already read, so unchanged stores can skip another
 count. A single domain reaching $150\%$ of its own limit justifies a joint
 review because the best place to keep an item can change across domains.
-Weekly checks are optional. Both triggers use normal activity, which lets an
-offline machine catch up once without a separate scheduler.
+The same switch gates size checks and optional weekly checks. Both triggers
+use normal activity, which lets an offline machine catch up once without a
+separate scheduler.
 
-Ready updates go first. A failed automatic review has an independent retry
+Ready updates go first. A failed automatic maintenance run has an independent retry
 deadline and can release its own unpublished claim once execution has stopped.
 This keeps new evidence moving while preserving unpublished edits, live work
 and prepared results for recovery.

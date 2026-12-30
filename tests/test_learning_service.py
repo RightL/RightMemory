@@ -1022,7 +1022,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
     def _automatic_maintenance(self, *, weekly=False):
         config = self.root / "rightmemory.toml"
         with config.open("a", encoding="utf-8") as handle:
-            handle.write('\n[curation.maintenance]\nmode = "automatic"\n')
+            handle.write('\n[curation.maintenance]\nenabled = true\n')
             handle.write("weekly = true\n" if weekly else "\n[curation.token_limits]\nmemory = 1\n")
         if weekly:
             os.utime(config, (0, 0))
@@ -1058,7 +1058,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self._git("add", "-f", "--", relative)
         self._git("commit", "-m", "record guidance")
         with (self.root / "rightmemory.toml").open("a", encoding="utf-8") as handle:
-            handle.write('\n[curation.maintenance]\nmode = "automatic"\n[curation.token_limits]\nguidance = 10\n')
+            handle.write('\n[curation.maintenance]\nenabled = true\n[curation.token_limits]\nguidance = 10\n')
         self._submit()
         attempted = self.service.begin(mode="maintain", scope=AUTOMATIC_MAINTENANCE_SCOPE, _executor="configured")
         self.assertEqual(attempted["status"], "not_ready")

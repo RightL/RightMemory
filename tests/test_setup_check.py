@@ -77,7 +77,7 @@ class SetupCheckTests(unittest.TestCase):
         self.config.write_text(
             '[agent_cli]\nprovider="codex"\nmodel="general"\nreasoning_effort="medium"\n'
             '[update.agent_cli]\nmodel="writer"\n[sync]\nenabled=true\n'
-            '[curation.maintenance]\nmode="automatic"\nweekly=true\nreasoning_effort="xhigh"\n'
+            '[curation.maintenance]\nenabled=true\nweekly=true\nreasoning_effort="xhigh"\n'
             '[retrieve]\nbackend="embedding"\n[retrieve.embedding]\nurl="http://localhost:8301"\n'
             'api_key="example-only"\n', encoding="utf-8",
         )
@@ -94,7 +94,8 @@ class SetupCheckTests(unittest.TestCase):
                 self.assertFalse(load_sync_config(root).enabled)
                 self.assertNotIn("example-only", (root / "rightmemory.toml").read_text(encoding="utf-8"))
                 maintenance = load_curation_maintenance_config(root)
-                self.assertEqual((maintenance.mode, maintenance.weekly), ("off", False))
+                self.assertFalse(maintenance.enabled)
+                self.assertFalse(maintenance.weekly)
                 self.assertEqual(config.agent_cli.model, "writer")
                 expected_effort = {"update": "medium", "maintain": "xhigh"}[curation_mode]
                 self.assertEqual(config.agent_cli.reasoning_effort, expected_effort)

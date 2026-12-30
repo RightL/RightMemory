@@ -71,11 +71,12 @@ answers and permissions.
   from the entire store. Decision receives queries and full candidate entries.
   Confirm any previously unapproved destinations before connecting. Model
   providers also receive the inputs for the roles they run.
-- **Maintenance.** Updates run when a batch is ready. When any domain reaches
-  $150\%$ of its limit, `review` gives one reminder without drafting edits.
-  `automatic` allows edits and deletions across all three domains. If the
-  user hasn't chosen, offer these two options. Weekly maintenance defaults
-  to off. No scheduled task is needed.
+- **Maintenance.** Keep automatic maintenance off unless the user opts in.
+  When enabled, reaching $150\%$ of any one domain's limit triggers edits
+  and deletions as needed across all three domains without further approval.
+  Weekly maintenance is optional and defaults to off. With automatic
+  maintenance off, retrieval stays silent about maintenance. Updates still
+  run when a batch is ready.
 
 ## 3. Install once
 
@@ -108,10 +109,12 @@ Choose `--codex-mcp` only for global Codex access. For a single client's
 daily CLI skill, pass the root and that client's skills directory as the
 last two arguments. See [all options](../README.md#install-modes).
 
-With no maintenance table, `--yes` selects `review`. For authorized automatic
-cleanup add `--maintenance automatic` before any paths. A template that
-already sets `automatic` also requires that flag with `--yes`. A conflicting
-flag fails. Keep an explicit `off` setting as supplied.
+When the template omits `[curation.maintenance]`, Enter or `--yes` leaves
+automatic maintenance off. To enable it with the user's consent, add
+`--maintenance` before any paths. If the template includes the table, preserve
+its settings. With `--yes`, pass `--maintenance` only when `enabled = true`.
+The installer rejects a mismatch. A weekly check requires both `enabled = true`
+and `weekly = true`.
 
 If a service check fails after installation, the store already exists.
 Fix the reported issue and rerun the check command printed by the installer.
@@ -123,7 +126,10 @@ Read the installed mode and any `codex_mcp=true` marker in
 `.runtime/install.stamp`. Identify the original root and skills target from
 the current setup. If the requested setup already works, proceed to verification.
 
-- **Update.** Use the same installer mode and paths. For example, an existing
+- **Update.** Check `[curation.maintenance]` in the store's `rightmemory.toml`.
+  If it contains `mode`, follow [Upgrading](UPGRADING.md) before reinstalling.
+  Keep automatic maintenance off unless the user has authorized automatic edits.
+  Use the same installer mode and paths. For example, an existing
   default-path Codex MCP install uses `.\install.ps1 --mode cli-agent` or
   `bash ./install.sh --mode cli-agent`. Omit `--config` and all its dependent
   flags. Reinstall preserves local settings. Check for customized skills before

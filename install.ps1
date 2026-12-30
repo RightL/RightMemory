@@ -7,7 +7,8 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
 
 if ($args -contains "-h" -or $args -contains "--help") {
   Write-Host "Usage: .\install.ps1 [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]"
-  Write-Host "Setup: .\install.ps1 --mode cli-agent|standalone --config <settings.toml> [--codex-mcp] [--maintenance review|automatic] [--yes] [--check-writes] [<memory-root> <skills-target>]"
+  Write-Host "Setup: .\install.ps1 --mode cli-agent|standalone --config <settings.toml> [--codex-mcp] [--maintenance] [--yes] [--check-writes] [<memory-root> <skills-target>]"
+  Write-Host "--maintenance enables automatic maintenance. It defaults to off."
   Write-Host "--yes accepts the selected settings. --check-writes tests CLI agents on a disposable store."
   exit 0
 }

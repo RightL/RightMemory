@@ -61,7 +61,7 @@ class InstallTarget:
 @dataclass(frozen=True)
 class InstallConfig:
     template: Path
-    maintenance: str | None
+    maintenance: bool
     yes: bool
     check_writes: bool
     codex_mcp: bool = False
@@ -117,22 +117,17 @@ def _read_install_config(setup: InstallConfig, install_mode: str) -> str:
             elif runtime.model_id:
                 print(f"  {label}: {runtime.model_id}")
         print("  Updates run automatically. Maintenance can rewrite or delete stored information.")
-        if isinstance(curation, dict) and "maintenance" in curation:
-            maintenance = config.load_curation_maintenance_config(root)
-            if setup.maintenance and setup.maintenance != maintenance.mode:
-                raise InstallError("--maintenance conflicts with [curation.maintenance].mode.")
-            if setup.yes and maintenance.mode == "automatic" and not setup.maintenance:
-                raise InstallError("Pass --maintenance automatic to confirm unattended cleanup with --yes.")
-        else:
-            mode = setup.maintenance
-            if mode is None:
-                automatic = not setup.yes and _confirm("Allow maintenance to run without asking first?")
-                mode = "automatic" if automatic else "review"
-            source += f'\n\n[curation.maintenance]\nmode = "{mode}"\nweekly = false\n'
+        if "maintenance" not in curation:
+            enabled = setup.maintenance or (not setup.yes and _confirm("Enable automatic maintenance?"))
+            source += f"\n\n[curation.maintenance]\nenabled = {str(enabled).lower()}\nweekly = false\n"
             path.write_bytes(source.encode("utf-8"))
-            maintenance = config.load_curation_maintenance_config(root)
-        label = {"review": "ask before running", "automatic": "run automatically", "off": "off"}
-        print(f"  Maintenance: {label[maintenance.mode]}. Weekly: {'on' if maintenance.weekly else 'off'}.")
+        maintenance = config.load_curation_maintenance_config(root)
+        if setup.maintenance and not maintenance.enabled:
+            raise InstallError("--maintenance requires enabled = true in the supplied [curation.maintenance] table.")
+        if setup.yes and maintenance.enabled and not setup.maintenance:
+            raise InstallError("Pass --maintenance with --yes to confirm automatic maintenance.")
+        print(f"  Automatic maintenance: {'on' if maintenance.enabled else 'off'}. "
+              f"Weekly: {'on' if maintenance.weekly else 'off'}.")
         if maintenance.reasoning_effort is not None:
             print(f"  Maintenance reasoning effort for Codex roles: {maintenance.reasoning_effort}")
         if setup.check_writes:
@@ -169,6 +164,8 @@ class Installer:
         target = self._inspect_target()
         self._print_layout()
         self._require_complete_existing_target(target)
+        if not setup and (self.memory_root / "rightmemory.toml").is_file():
+            config.load_curation_maintenance_config(self.memory_root)
         self._require_installable_tasks(allow_running_configured=True)
         codex = None
         if setup:
@@ -866,8 +863,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--mode", choices=("assistant", "cli-agent", "standalone"), default="standalone")
     parser.add_argument("--config", type=Path, help="rightmemory.toml template for a fresh memory root")
     parser.add_argument("--codex-mcp", action="store_true", help="connect all Codex projects to this root")
-    parser.add_argument("--maintenance", choices=("review", "automatic"))
-    parser.add_argument("--yes", action="store_true", help="accept the settings (ask before maintenance by default)")
+    parser.add_argument("--maintenance", action="store_true", help="enable automatic maintenance")
+    parser.add_argument("--yes", action="store_true", help="accept the settings (automatic maintenance defaults off)")
     parser.add_argument("--check-writes", action="store_true", help="use CLI agents to test writes on a disposable root")
     parser.add_argument("paths", nargs="*", help="optional memory root and skills target")
     args = parser.parse_args(argv)

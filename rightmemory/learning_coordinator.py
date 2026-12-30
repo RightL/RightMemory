@@ -155,7 +155,7 @@ class LearningCoordinator:
                         ).candidates:
                             return ClaimResult(reason="ready Update takes priority over automatic maintenance")
                         check = maintenance_status(self.memory_root, source=worktree)
-                        if check["mode"] != "automatic" or not check["due"]:
+                        if not check["due"]:
                             return ClaimResult(reason="automatic maintenance is no longer due")
                     if replace_token is not None:
                         if existing is None or existing.token != replace_token:

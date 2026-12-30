@@ -126,8 +126,8 @@ class DefaultMcpBackend:
             return None
         return " ".join([receipt, *warnings, "Do not resubmit the evidence."])
 
-    def actionable_warning(self, *, after_retrieve: bool = False) -> str | None:
-        warning = _actionable_curation_warning(self.memory_root, after_retrieve=after_retrieve)
+    def actionable_warning(self) -> str | None:
+        warning = _actionable_curation_warning(self.memory_root)
         if warning == self._last_warning:
             return None
         self._last_warning = warning
@@ -247,11 +247,11 @@ def mcp_main(memory_root: Path, argv: list[str] | None = None) -> int:
     return 0
 
 
-def _actionable_curation_warning(memory_root: Path, *, after_retrieve: bool) -> str | None:
+def _actionable_curation_warning(memory_root: Path) -> str | None:
+    from .config import load_curation_maintenance_config
     from .curation_worker import CurationWorker
     try:
-        worker = CurationWorker(memory_root)
-        state = worker.status()
+        state = CurationWorker(memory_root).status()
         warnings = []
         sync = state.get("sync_failure")
         if sync and (sync["status"] != "offline" or sync["attempts"] > 1):
@@ -260,15 +260,18 @@ def _actionable_curation_warning(memory_root: Path, *, after_retrieve: bool) -> 
                 f"{_brief_detail(sync['error'])}. Inspect `rightmemory status`."
             )
         failures = dict(state.get("failures", {}))
-        if state.get("maintenance_failure"):
-            failures["maintenance"] = state["maintenance_failure"]
-        if state.get("error") and (not failures or any(f["attempts"] > 1 for f in failures.values())):
+        error = state.get("error")
+        if error and (error == state.get("maintenance_error") or state.get("maintenance_failure")):
+            # The worker can still have a retry recorded after the user switches maintenance off.
+            if not load_curation_maintenance_config(memory_root).enabled:
+                error = "; ".join(f"{key}: {f['error']}" for key, f in failures.items())
+            elif state.get("maintenance_failure"):
+                failures["maintenance"] = state["maintenance_failure"]
+        if error and (not failures or any(f["attempts"] > 1 for f in failures.values())):
             warnings.append(
-                f"RightMemory curation reported a failure: {_brief_detail(state['error'])}. "
+                f"RightMemory curation reported a failure: {_brief_detail(error)}. "
                 f"Inspect {_worker_status_command(memory_root)}."
             )
-        if after_retrieve and state.get("maintenance_review") and (notice := worker.take_review_notice()):
-            warnings.append(notice)
         return " ".join(warnings) or None
     except (OSError, ValueError, RuntimeError) as exc:
         return f"RightMemory could not inspect curation state: {_error_detail(exc)}"
@@ -295,7 +298,7 @@ def _timed_default_retrieve_result(
 
         warning_started = time.perf_counter()
         try:
-            warning = backend.actionable_warning(after_retrieve=True)
+            warning = backend.actionable_warning()
         finally:
             timing.actionable_warning_ms = _elapsed_ms(warning_started)
 

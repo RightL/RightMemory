@@ -49,9 +49,11 @@ bash ./install.sh --mode cli-agent --config "$HOME/rightmemory-install.toml" --c
 
 Review the models, any service addresses and the proposed global Codex changes.
 The installer checks configured retrieval services with synthetic text.
-If prompted, answer **no** to get a reminder before maintenance or **yes** to
-allow automatic edits and deletions. Updates run when a batch is ready.
-Weekly maintenance defaults to off.
+At `Enable automatic maintenance? [y/N]`, press Enter to leave it off.
+Answer **yes** to allow the worker to edit or delete stored information
+without further approval when a domain reaches $150\%$ of its limit.
+Weekly maintenance defaults to off. Updates run when a batch is ready
+regardless of this choice.
 
 Confirm the installation, run `rightmemory status` and check the reported
 memory directory. Restart Codex and check for `rightmemory_retrieve` and
@@ -167,7 +169,7 @@ The Bash and PowerShell installers accept the same options. Run
 | `<memory-root> <skills-target>` | Supply both directories or neither. Assistant mode requires both. |
 | `--config <file>` | Initialize a fresh store with the supplied settings in `cli-agent` or `standalone` mode. The following four flags require `--config`. |
 | `--codex-mcp` | Register one store across all Codex projects, add the global usage instruction and skip installing the daily CLI skill. |
-| `--maintenance review` or `--maintenance automatic` | Ask before maintenance or allow automatic cleanup. See [maintenance settings](#curation-execution-and-recovery). |
+| `--maintenance` | Enable [automatic maintenance](#curation-execution-and-recovery). It defaults to off. |
 | `--yes` | Accept the selected installation changes without interactive prompts. |
 | `--check-writes` | Spend model allowance on a real Update and Maintenance in a temporary store. Requires CLI agents for all writing roles. |
 
@@ -288,9 +290,9 @@ personal paths out of shared files. Enable Git sync only after setting up a
 private upstream.
 
 Omit `[curation.maintenance]` to let each user choose during setup.
-In that case `--yes` defaults to `review`. To authorize unattended automatic
-cleanup, pass `--maintenance automatic` with `--yes`, even if the template
-already sets `automatic`. Keep the flag and any supplied mode consistent.
+For unattended installation, `--yes` alone leaves automatic maintenance off.
+Use `--yes --maintenance` to enable it. If the template includes this table,
+the installer preserves it and requires the flags to match its `enabled` setting.
 
 ### Profiles
 
@@ -681,13 +683,14 @@ by default. The current assistant leads the task and delegates to native
 agents. If you explicitly ask to use the models in `rightmemory.toml`, the
 skill uses `curate run` instead.
 
-For a configured worker, edit this section in your own `rightmemory.toml` to
-change when maintenance runs. Installations without this section default to
-`off`. Manual maintenance remains available in every mode.
+**Automatic maintenance is off by default.** With it off, retrieval sends
+no maintenance reminders, and the worker skips both size and weekly checks.
+Automatic Update and manual maintenance remain available. To turn on automatic
+maintenance, set `enabled = true` in your store's `rightmemory.toml`.
 
 ```toml
 [curation.maintenance]
-mode = "review"  # off, review, automatic
+enabled = false
 weekly = false
 # reasoning_effort = "high"  # optional, Codex maintenance only
 ```
@@ -699,21 +702,19 @@ and all Codex domain workers during maintenance, including explicit runs with
 settings. Update, native agents, other providers and the maintenance schedule
 are unchanged.
 
-When **any one** domain reaches $150\%$ of its own limit, maintenance covers
-Memory, Agent Guidance and Work Skills together. For example, the default
-guidance limit of 4,000 tokens triggers a review at 6,000 tokens. The parent
-reviews all three contributions and publishes one consistent result. The
-normal limits still apply to the result.
+When enabled, retrieval and submission can wake the worker to check sizes
+in the background. It checks again after updates. When **any one** domain
+reaches $150\%$ of its own limit, the worker maintains Memory, Agent Guidance
+and Work Skills together without asking for approval. For example, 6,000
+guidance tokens trigger maintenance at the default 4,000-token limit. The
+parent reviews the three contributions and publishes one result within
+the normal limits.
 
-Retrieval and submission can wake the worker. It checks sizes in the background
-and rechecks after updates. In `review` mode, the next CLI or MCP retrieval
-offers one reminder while the same reason persists. No edits or draft are
-created. After approval, run `rightmemory curate --root <memory-root> run
---mode maintain --domain all` to use the configured models. In `automatic`
-mode the worker runs the same maintenance without asking.
-Set `weekly = true` for an additional check seven days after the last successful
-local all-domain maintenance, initially measured from the settings file's
-modification time. Missed weeks produce a single review on the next activity.
+With automatic maintenance enabled, `weekly = true` also triggers maintenance
+seven days after the last successful local all-domain run. Before the first
+run, the interval starts at the settings file's modification time. After
+missed weeks the worker runs once on the next activity. External scheduled
+tasks run independently.
 
 Ready Updates take priority. Failed automatic maintenance has its own retry
 deadline. When safe, the worker releases its claim so Update can continue and

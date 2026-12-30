@@ -96,7 +96,7 @@ class CurationHistoryConfig:
 
 @dataclass(frozen=True)
 class CurationMaintenanceConfig:
-    mode: str = "off"
+    enabled: bool = False
     weekly: bool = False
     reasoning_effort: str | None = None
 
@@ -377,15 +377,15 @@ def load_curation_maintenance_config(memory_root: Path) -> CurationMaintenanceCo
     settings = _curation_section(memory_root).get("maintenance", {})
     if not isinstance(settings, dict):
         raise ValueError("[curation.maintenance] must be a TOML table")
-    _reject_unknown_keys(settings, {"mode", "weekly", "reasoning_effort"}, "[curation.maintenance]")
-    mode = settings.get("mode", "off")
+    _reject_unknown_keys(settings, {"enabled", "weekly", "reasoning_effort"}, "[curation.maintenance]")
+    enabled = settings.get("enabled", False)
     weekly = settings.get("weekly", False)
-    if mode not in ("off", "review", "automatic"):
-        raise ValueError("[curation.maintenance].mode must be off, review, or automatic")
+    if not isinstance(enabled, bool):
+        raise ValueError("[curation.maintenance].enabled must be a boolean")
     if not isinstance(weekly, bool):
         raise ValueError("[curation.maintenance].weekly must be a boolean")
     effort = _optional_reasoning_effort("[curation.maintenance]", settings.get("reasoning_effort"))
-    return CurationMaintenanceConfig(mode=mode, weekly=weekly, reasoning_effort=effort)
+    return CurationMaintenanceConfig(enabled=enabled, weekly=enabled and weekly, reasoning_effort=effort)
 
 
 def load_curation_role_config(role: str, memory_root: Path, *, mode: str) -> RuntimeConfig:

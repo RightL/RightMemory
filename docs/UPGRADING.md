@@ -32,11 +32,17 @@ Refresh the maintenance skills to have the current assistant lead manual
 maintenance by default, including in CLI-agent and standalone installations.
 Ask explicitly to use the configured models for a manual task.
 
-To enable activity-triggered maintenance, set
-[`curation.maintenance`](../README.md#curation-execution-and-recovery)
-in the local `rightmemory.toml`. Omitting the section leaves it off.
-External scheduled tasks are independent and remain unchanged. The local
-completion history shown by `rightmemory status` starts with new completions.
+Automatic maintenance uses a boolean [`enabled`](../README.md#curation-execution-and-recovery)
+in `[curation.maintenance]`. If your local `rightmemory.toml` or an installation
+template contains `mode` in this table, replace it before upgrading. Use
+`enabled = false` for the former `off` or `review` settings. Use `enabled = true`
+only for automatic edits and deletions without approval. Retrieval no longer
+offers reminders. The installer rejects the old key and leaves the file intact.
+
+Omitting `enabled` leaves automatic maintenance off, even with `weekly = true`.
+For fresh installs, replace `--maintenance automatic` with `--maintenance`
+and drop `--maintenance review`. External scheduled tasks are independent.
+The local completion history shown by `rightmemory status` starts with new completions.
 
 To set a different Codex reasoning effort for configured maintenance,
 upgrade the runtime before adding `reasoning_effort` to `[curation.maintenance]`.
