@@ -133,6 +133,8 @@ def _read_install_config(setup: InstallConfig, install_mode: str) -> str:
             maintenance = config.load_curation_maintenance_config(root)
         label = {"review": "ask before running", "automatic": "run automatically", "off": "off"}
         print(f"  Maintenance: {label[maintenance.mode]}. Weekly: {'on' if maintenance.weekly else 'off'}.")
+        if maintenance.reasoning_effort is not None:
+            print(f"  Maintenance reasoning effort for Codex roles: {maintenance.reasoning_effort}")
         if setup.check_writes:
             print("  Test Update and Maintenance in a disposable store using your CLI agent allowance.")
         return source

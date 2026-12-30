@@ -98,6 +98,7 @@ class CurationHistoryConfig:
 class CurationMaintenanceConfig:
     mode: str = "off"
     weekly: bool = False
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -376,14 +377,26 @@ def load_curation_maintenance_config(memory_root: Path) -> CurationMaintenanceCo
     settings = _curation_section(memory_root).get("maintenance", {})
     if not isinstance(settings, dict):
         raise ValueError("[curation.maintenance] must be a TOML table")
-    _reject_unknown_keys(settings, {"mode", "weekly"}, "[curation.maintenance]")
+    _reject_unknown_keys(settings, {"mode", "weekly", "reasoning_effort"}, "[curation.maintenance]")
     mode = settings.get("mode", "off")
     weekly = settings.get("weekly", False)
     if mode not in ("off", "review", "automatic"):
         raise ValueError("[curation.maintenance].mode must be off, review, or automatic")
     if not isinstance(weekly, bool):
         raise ValueError("[curation.maintenance].weekly must be a boolean")
-    return CurationMaintenanceConfig(mode=mode, weekly=weekly)
+    effort = _optional_reasoning_effort("[curation.maintenance]", settings.get("reasoning_effort"))
+    return CurationMaintenanceConfig(mode=mode, weekly=weekly, reasoning_effort=effort)
+
+
+def load_curation_role_config(role: str, memory_root: Path, *, mode: str) -> RuntimeConfig:
+    """Resolve the configured parent or domain worker for the claimed task's mode."""
+    config = load_config(role, memory_root=memory_root)
+    agent = config.agent_cli
+    if mode == "maintain" and agent is not None and agent.provider == "codex":
+        effort = load_curation_maintenance_config(memory_root).reasoning_effort
+        if effort is not None:
+            return replace(config, agent_cli=replace(agent, reasoning_effort=effort))
+    return config
 
 
 def load_curation_history_config(memory_root: Path) -> CurationHistoryConfig:
@@ -654,8 +667,8 @@ def _agent_cli_runtime_config(
     # A role switching providers must not receive another provider's model.
     defaults = global_section if provider == default_provider else {}
     model = _optional_agent_cli_model(executor_role, role_cli.get("model", defaults.get("model")))
-    reasoning_effort = _optional_agent_cli_reasoning_effort(
-        executor_role,
+    reasoning_effort = _optional_reasoning_effort(
+        f"[{executor_role}.agent_cli]",
         role_cli.get("reasoning_effort", defaults.get("reasoning_effort")),
     )
     if reasoning_effort is not None and provider != "codex":
@@ -686,12 +699,12 @@ def _optional_agent_cli_model(role: str, value: object) -> str | None:
     return value.strip()
 
 
-def _optional_agent_cli_reasoning_effort(role: str, value: object) -> str | None:
+def _optional_reasoning_effort(context: str, value: object) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str) or value.strip() not in CODEX_REASONING_EFFORTS:
         joined = ", ".join(sorted(CODEX_REASONING_EFFORTS))
-        raise ValueError(f"[{role}.agent_cli].reasoning_effort must be one of: {joined}")
+        raise ValueError(f"{context}.reasoning_effort must be one of: {joined}")
     return value.strip()
 
 

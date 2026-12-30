@@ -15,7 +15,7 @@ from typing import Any
 
 from .assistant_write import AssistantStaleVersionError, AssistantWriteManager
 from .automatic_effects import replay_memory_operation_effects
-from .config import load_sync_config
+from .config import load_curation_role_config, load_sync_config
 from .curation_batch import select_curation_batch
 from .curation_budget import domain_budget
 from .curation_history import CandidateHistory
@@ -394,7 +394,6 @@ class LearningService:
                 if completed.get("effects_error") or any(effect["status"] != "done" for effect in completed.get("effects", ())):
                     return {**completed, "status": "effects_pending", "reason": "published memory has pending side effects"}
                 return completed
-        from .config import load_config
         from .runtime import RightMemoryRuntime
 
         prepared = self.begin(domain, mode=mode, scope=scope, _executor="configured")
@@ -413,7 +412,7 @@ class LearningService:
             task = writer.read(task_id)
             if task.source_commit is not None:
                 return self._finish_task(task_id, from_runner=True)
-            config = load_config("curation-parent", memory_root=self.memory_root)
+            config = load_curation_role_config("curation-parent", self.memory_root, mode=task.input_data["mode"])
             config = replace(
                 config, memory_root=task.worktree, state_root=self.memory_root,
                 fresh_provider_session=True, sync=replace(config.sync, enabled=False),
@@ -574,7 +573,6 @@ class LearningService:
 
     def run_child(self, task_id: str, domain: str, *, instructions: str = "") -> dict[str, Any]:
         """Run one configured domain model without finalizing its parent's work."""
-        from .config import load_config
         from .runtime import RightMemoryRuntime
 
         prepared = self.begin_child(task_id, domain, instructions=instructions, _executor="configured", retry=True)
@@ -589,7 +587,7 @@ class LearningService:
             lease.acquire()
         worktree = Path(prepared["worktree"])
         try:
-            config = load_config(DOMAIN_ROLES[domain], memory_root=self.memory_root)
+            config = load_curation_role_config(DOMAIN_ROLES[domain], self.memory_root, mode=record["input"]["mode"])
             config = replace(config, memory_root=worktree, state_root=self.memory_root,
                              fresh_provider_session=True, sync=replace(config.sync, enabled=False))
             runtime = RightMemoryRuntime(config, curation_mode=record["input"]["mode"], curation_task_id=task_id)

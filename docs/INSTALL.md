@@ -178,7 +178,7 @@ model choices locally without printing credentials or contacting providers.
 
 ```python
 from pathlib import Path
-from rightmemory.config import load_config
+from rightmemory.config import load_config, load_curation_role_config
 
 root = Path(r"<root>")
 for role in ("retrieve", "curation-parent", "update", "guidance-curator", "skills-curator"):
@@ -190,6 +190,10 @@ for role in ("retrieve", "curation-parent", "update", "guidance-curator", "skill
         print(role, agent.provider, agent.model or "provider default", agent.reasoning_effort or "")
     elif config.model_id:
         print(role, config.model_id)
+    if role != "retrieve" and agent and agent.provider == "codex":
+        maintenance = load_curation_role_config(role, root, mode="maintain").agent_cli
+        if maintenance.reasoning_effort != agent.reasoning_effort:
+            print(role, "maintenance effort", maintenance.reasoning_effort)
 ```
 
 If settings are missing, configure the requested backend in the existing

@@ -689,7 +689,15 @@ change when maintenance runs. Installations without this section default to
 [curation.maintenance]
 mode = "review"  # off, review, automatic
 weekly = false
+# reasoning_effort = "high"  # optional, Codex maintenance only
 ```
+
+By default, configured maintenance uses each role's usual model and reasoning
+effort. Set `reasoning_effort` here to override the effort for the Codex parent
+and all Codex domain workers during maintenance, including explicit runs with
+`curate run --mode maintain`. This takes precedence over role-specific effort
+settings. Update, native agents, other providers and the maintenance schedule
+are unchanged.
 
 When **any one** domain reaches $150\%$ of its own limit, maintenance covers
 Memory, Agent Guidance and Work Skills together. For example, the default

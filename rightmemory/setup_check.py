@@ -9,7 +9,9 @@ import tempfile
 from pathlib import Path
 from urllib.error import HTTPError
 
-from .config import CURATION_PARENT_ROLE, MEMORY_ROOT_ENV, RuntimeConfig, load_config
+from .config import (
+    CURATION_PARENT_ROLE, MEMORY_ROOT_ENV, RuntimeConfig, load_config, load_curation_maintenance_config,
+)
 from .embedding_retrieval import EmbeddingServiceClient
 from .retrieval_decision import DecisionServiceClient
 
@@ -45,6 +47,9 @@ def _writer_settings(root: Path) -> str:
 
     # Keep credentials, sync, remote services and automatic background work out of the probe.
     lines = ["[curation.batch]", "trigger_candidates = 1"]
+    effort = load_curation_maintenance_config(root).reasoning_effort
+    if effort is not None:
+        lines.extend(["[curation.maintenance]", f'reasoning_effort = "{effort}"'])
     for role in (CURATION_PARENT_ROLE, *DOMAIN_ROLES.values()):
         settings = load_config(role, memory_root=root).agent_cli
         if settings is None:
