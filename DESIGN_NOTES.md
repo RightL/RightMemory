@@ -99,9 +99,11 @@ proceeds without waiting for another batch to accumulate.
 The settings file selects models and optional retrieval services independently
 of the host application. Registering one store across all Codex projects is
 a separate choice because it changes global settings. The preview identifies
-services that receive source text. Automatic maintenance can edit or delete
-stored information, so each user must opt in. Retrieval never asks for
-maintenance approval.
+services that receive source text. Since ordinary updates can grow without a
+cap, fresh setup recommends automatic maintenance and enables it by default.
+The installer explains that it may edit or delete stored information and
+offers an opt-out. The installer writes that choice into the new store, so
+existing stores with no setting stay off. Retrieval never asks for approval.
 
 A configured parent runs domain work through the configured role backends.
 Using a host subagent here could bypass the chosen model or reasoning effort.

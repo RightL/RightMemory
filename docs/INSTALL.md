@@ -71,12 +71,13 @@ answers and permissions.
   from the entire store. Decision receives queries and full candidate entries.
   Confirm any previously unapproved destinations before connecting. Model
   providers also receive the inputs for the roles they run.
-- **Maintenance.** Keep automatic maintenance off unless the user opts in.
-  When enabled, reaching $150\%$ of any one domain's limit triggers edits
-  and deletions as needed across all three domains without further approval.
-  Weekly maintenance is optional and defaults to off. With automatic
-  maintenance off, retrieval stays silent about maintenance. Updates still
-  run when a batch is ready.
+- **Maintenance.** Strongly recommend keeping automatic maintenance on for
+  fresh stores. Explain that Update can keep adding material indefinitely.
+  When any domain reaches $150\%$ of its limit, the worker maintains all
+  three domains together and may edit or delete information without further
+  approval. Use the default unless the user or their template opts out.
+  Weekly maintenance is optional and defaults to off. Updates still run
+  when a batch is ready even if automatic maintenance is off.
 
 ## 3. Install once
 
@@ -109,12 +110,11 @@ Choose `--codex-mcp` only for global Codex access. For a single client's
 daily CLI skill, pass the root and that client's skills directory as the
 last two arguments. See [all options](../README.md#install-modes).
 
-When the template omits `[curation.maintenance]`, Enter or `--yes` leaves
-automatic maintenance off. To enable it with the user's consent, add
-`--maintenance` before any paths. If the template includes the table, preserve
-its settings. With `--yes`, pass `--maintenance` only when `enabled = true`.
-The installer rejects a mismatch. A weekly check requires both `enabled = true`
-and `weekly = true`.
+When the template omits `[curation.maintenance].enabled`, pressing Enter at
+the maintenance prompt or using `--yes` enables automatic maintenance.
+To opt out, add `--no-maintenance` before any paths. Honor an explicit
+`enabled` setting in the template. A conflicting flag stops installation.
+Weekly checks require both `enabled = true` and `weekly = true`.
 
 If a service check fails after installation, the store already exists.
 Fix the reported issue and rerun the check command printed by the installer.
@@ -128,7 +128,7 @@ the current setup. If the requested setup already works, proceed to verification
 
 - **Update.** Check `[curation.maintenance]` in the store's `rightmemory.toml`.
   If it contains `mode`, follow [Upgrading](UPGRADING.md) before reinstalling.
-  Keep automatic maintenance off unless the user has authorized automatic edits.
+  Preserve existing settings. An omitted `enabled` key stays off on reinstall.
   Use the same installer mode and paths. For example, an existing
   default-path Codex MCP install uses `.\install.ps1 --mode cli-agent` or
   `bash ./install.sh --mode cli-agent`. Omit `--config` and all its dependent

@@ -114,23 +114,30 @@ class InstallCoreTests(unittest.TestCase):
                 self.assertEqual(confirm.call_count, int(template == SERVICE_CONFIG))
                 self.assertEqual(list(root.iterdir()), [setup.template])
 
-    def test_automatic_maintenance_requires_opt_in_at_setup(self):
+    def test_new_setup_recommends_maintenance_and_preserves_explicit_choices(self):
         with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
             template = Path(tmp) / "settings.toml"
             template.write_text(SERVICE_CONFIG, encoding="utf-8")
-            interactive = InstallConfig(template, maintenance=False, yes=False, check_writes=False)
-            unattended = InstallConfig(template, maintenance=False, yes=True, check_writes=False)
-            enabled = InstallConfig(template, maintenance=True, yes=True, check_writes=False)
-            with patch("builtins.input", return_value=""):
-                result = install_core._read_install_config(interactive, "cli-agent")
-                self.assertFalse(tomllib.loads(result)["curation"]["maintenance"]["enabled"])
+            interactive = InstallConfig(template, maintenance=None, yes=False, check_writes=False)
+            unattended = InstallConfig(template, maintenance=None, yes=True, check_writes=False)
+            disabled = InstallConfig(template, maintenance=False, yes=True, check_writes=False)
+            for answer, expected in (("", True), ("n", False)):
+                with patch("builtins.input", return_value=answer):
+                    result = install_core._read_install_config(interactive, "cli-agent")
+                    self.assertIs(tomllib.loads(result)["curation"]["maintenance"]["enabled"], expected)
             with patch("builtins.input", side_effect=AssertionError):
-                result = install_core._read_install_config(enabled, "cli-agent")
+                result = install_core._read_install_config(unattended, "cli-agent")
                 self.assertEqual(tomllib.loads(result)["curation"]["maintenance"], {"enabled": True, "weekly": False})
                 template.write_bytes(result.encode("utf-8"))
+                self.assertEqual(install_core._read_install_config(unattended, "cli-agent"), result)
                 with self.assertRaises(InstallError):
-                    install_core._read_install_config(unattended, "cli-agent")
-                self.assertEqual(install_core._read_install_config(enabled, "cli-agent"), result)
+                    install_core._read_install_config(disabled, "cli-agent")
+                template.write_text(SERVICE_CONFIG + '\n[curation.maintenance]\nreasoning_effort="low"\n'
+                                    '[curation.batch]\ntrigger_candidates=3\n', encoding="utf-8")
+                for setup, expected in ((unattended, True), (disabled, False)):
+                    installed = tomllib.loads(install_core._read_install_config(setup, "cli-agent"))
+                    self.assertEqual(installed["curation"]["maintenance"], {"enabled": expected, "reasoning_effort": "low"})
+                    self.assertEqual(installed["curation"]["batch"]["trigger_candidates"], 3)
 
     def test_reinstall_refuses_incompatible_maintenance_config_before_stopping_worker(self):
         with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
@@ -184,14 +191,14 @@ class InstallCoreTests(unittest.TestCase):
                 if automatic:
                     args.append("--check-writes")
                 else:
-                    args.append("--yes")
+                    args.extend(["--yes", "--no-maintenance"])
                 with (
                     patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(codex)}),
                     patch.object(install_core, "_verify_required_commands"),
                     patch.object(Installer, "_install_runtime"),
                     patch.object(Installer, "_check_setup") as check,
                     patch("builtins.print"),
-                    patch("builtins.input", side_effect=["y", "y"]) as confirm,
+                    patch("builtins.input", side_effect=["", "y"]) as confirm,
                 ):
                     paths = [str(memory), str(codex / "skills")]
                     self.assertEqual(install_core.main(args + paths), 0)

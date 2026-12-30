@@ -49,11 +49,12 @@ bash ./install.sh --mode cli-agent --config "$HOME/rightmemory-install.toml" --c
 
 Review the models, any service addresses and the proposed global Codex changes.
 The installer checks configured retrieval services with synthetic text.
-At `Enable automatic maintenance? [y/N]`, press Enter to leave it off.
-Answer **yes** to allow the worker to edit or delete stored information
-without further approval when a domain reaches $150\%$ of its limit.
-Weekly maintenance defaults to off. Updates run when a batch is ready
-regardless of this choice.
+**We strongly recommend automatic maintenance.** Updates can keep adding
+material indefinitely. Press Enter at `Enable automatic maintenance? [Y/n]`
+to keep the recommended setting. When any domain reaches $150\%$ of its
+limit, the worker can edit or delete information across all three domains
+without further approval. Answer **no** to disable it. Weekly maintenance
+defaults to off. Updates run when a batch is ready regardless of this choice.
 
 Confirm the installation, run `rightmemory status` and check the reported
 memory directory. Restart Codex and check for `rightmemory_retrieve` and
@@ -167,10 +168,10 @@ The Bash and PowerShell installers accept the same options. Run
 | --- | --- |
 | `--mode cli-agent`, `--mode standalone` or `--mode assistant` | Select who runs the roles. |
 | `<memory-root> <skills-target>` | Supply both directories or neither. Assistant mode requires both. |
-| `--config <file>` | Initialize a fresh store with the supplied settings in `cli-agent` or `standalone` mode. The following four flags require `--config`. |
+| `--config <file>` | Initialize a fresh store with the supplied settings in `cli-agent` or `standalone` mode. The options below require `--config`. |
 | `--codex-mcp` | Register one store across all Codex projects, add the global usage instruction and skip installing the daily CLI skill. |
-| `--maintenance` | Enable [automatic maintenance](#curation-execution-and-recovery). It defaults to off. |
-| `--yes` | Accept the selected installation changes without interactive prompts. |
+| `--maintenance` or `--no-maintenance` | Enable [automatic maintenance](#curation-execution-and-recovery) (recommended default) or turn it off. |
+| `--yes` | Accept the installation without prompts. Automatic maintenance defaults to on unless you disable it in the template or with `--no-maintenance`. |
 | `--check-writes` | Spend model allowance on a real Update and Maintenance in a temporary store. Requires CLI agents for all writing roles. |
 
 With no paths, the default store is `~/.rightmemory`. A regular installation
@@ -199,11 +200,15 @@ bash ./install.sh --mode cli-agent "$HOME/.rightmemory" "$HOME/.claude/skills"
 
 Without `--config`, set up the role backend in `<memory-root>/rightmemory.toml`
 before using a fresh CLI-agent or standalone install. For Claude Code, the
-minimal file uses the account's default model.
+example uses the account's default model and includes the recommended maintenance settings.
 
 ```toml
 [agent_cli]
 provider = "claude"
+
+[curation.maintenance]
+enabled = true
+weekly = false
 ```
 
 See [CLI-agent settings](#cli-agent-config) or [standalone settings](#standalone-config)
@@ -289,10 +294,10 @@ Later edits to the template leave that copy unchanged. Keep credentials and
 personal paths out of shared files. Enable Git sync only after setting up a
 private upstream.
 
-Omit `[curation.maintenance]` to let each user choose during setup.
-For unattended installation, `--yes` alone leaves automatic maintenance off.
-Use `--yes --maintenance` to enable it. If the template includes this table,
-the installer preserves it and requires the flags to match its `enabled` setting.
+Omit `[curation.maintenance].enabled` to let each user choose during setup.
+For unattended installation, `--yes` enables automatic maintenance by default.
+Use `--yes --no-maintenance` to disable it. If the template explicitly sets
+`enabled`, the installer keeps that choice and rejects a conflicting flag.
 
 ### Profiles
 
@@ -683,17 +688,20 @@ by default. The current assistant leads the task and delegates to native
 agents. If you explicitly ask to use the models in `rightmemory.toml`, the
 skill uses `curate run` instead.
 
-**Automatic maintenance is off by default.** With it off, retrieval sends
-no maintenance reminders, and the worker skips both size and weekly checks.
-Automatic Update and manual maintenance remain available. To turn on automatic
-maintenance, set `enabled = true` in your store's `rightmemory.toml`.
+**Fresh installs with `--config` enable automatic maintenance by default.**
+Reinstalling preserves your store's `rightmemory.toml`. If you configure it
+manually or already have a store, a missing `enabled` key leaves automatic
+maintenance off. We recommend these settings for ongoing use.
 
 ```toml
 [curation.maintenance]
-enabled = false
+enabled = true
 weekly = false
 # reasoning_effort = "high"  # optional, Codex maintenance only
 ```
+
+Set `enabled = false` to skip both size and weekly checks. Retrieval sends
+no maintenance reminders. Automatic Update and manual maintenance remain available.
 
 By default, configured maintenance uses each role's usual model and reasoning
 effort. Set `reasoning_effort` here to override the effort for the Codex parent

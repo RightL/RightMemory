@@ -39,9 +39,12 @@ template contains `mode` in this table, replace it before upgrading. Use
 only for automatic edits and deletions without approval. Retrieval no longer
 offers reminders. The installer rejects the old key and leaves the file intact.
 
-Omitting `enabled` leaves automatic maintenance off, even with `weekly = true`.
-For fresh installs, replace `--maintenance automatic` with `--maintenance`
-and drop `--maintenance review`. External scheduled tasks are independent.
+Existing stores with no `enabled` key stay off on reinstall, even with
+`weekly = true`. For fresh installs with `--config`, pressing Enter at the
+maintenance prompt or using `--yes` now enables automatic maintenance unless
+the template disables it. In unattended install scripts, replace
+`--maintenance review` with `--no-maintenance` and drop `--maintenance automatic`.
+External scheduled tasks are independent.
 The local completion history shown by `rightmemory status` starts with new completions.
 
 To set a different Codex reasoning effort for configured maintenance,
