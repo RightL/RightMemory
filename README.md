@@ -49,9 +49,12 @@ bash ./install.sh --mode cli-agent --config "$HOME/rightmemory-install.toml" --c
 
 Review the models, any service addresses and the proposed global Codex changes.
 The installer checks configured retrieval services with synthetic text.
-If prompted, answer **no** to get a reminder before maintenance or **yes** to
-allow automatic edits and deletions. Updates run when a batch is ready.
-Weekly maintenance defaults to off.
+**We strongly recommend automatic maintenance.** Updates can keep adding
+material indefinitely. Press Enter at `Enable automatic maintenance? [Y/n]`
+to keep the recommended setting. When any domain reaches $150\%$ of its
+limit, the worker can edit or delete information across all three domains
+without further approval. Answer **no** to disable it. Weekly maintenance
+defaults to off. Updates run when a batch is ready regardless of this choice.
 
 Confirm the installation, run `rightmemory status` and check the reported
 memory directory. Restart Codex and check for `rightmemory_retrieve` and
@@ -165,10 +168,10 @@ The Bash and PowerShell installers accept the same options. Run
 | --- | --- |
 | `--mode cli-agent`, `--mode standalone` or `--mode assistant` | Select who runs the roles. |
 | `<memory-root> <skills-target>` | Supply both directories or neither. Assistant mode requires both. |
-| `--config <file>` | Initialize a fresh store with the supplied settings in `cli-agent` or `standalone` mode. The following four flags require `--config`. |
+| `--config <file>` | Initialize a fresh store with the supplied settings in `cli-agent` or `standalone` mode. The options below require `--config`. |
 | `--codex-mcp` | Register one store across all Codex projects, add the global usage instruction and skip installing the daily CLI skill. |
-| `--maintenance review` or `--maintenance automatic` | Ask before maintenance or allow automatic cleanup. See [maintenance settings](#curation-execution-and-recovery). |
-| `--yes` | Accept the selected installation changes without interactive prompts. |
+| `--maintenance` or `--no-maintenance` | Enable [automatic maintenance](#curation-execution-and-recovery) (recommended default) or turn it off. |
+| `--yes` | Accept the installation without prompts. Automatic maintenance defaults to on unless you disable it in the template or with `--no-maintenance`. |
 | `--check-writes` | Spend model allowance on a real Update and Maintenance in a temporary store. Requires CLI agents for all writing roles. |
 
 With no paths, the default store is `~/.rightmemory`. A regular installation
@@ -197,11 +200,15 @@ bash ./install.sh --mode cli-agent "$HOME/.rightmemory" "$HOME/.claude/skills"
 
 Without `--config`, set up the role backend in `<memory-root>/rightmemory.toml`
 before using a fresh CLI-agent or standalone install. For Claude Code, the
-minimal file uses the account's default model.
+example uses the account's default model and includes the recommended maintenance settings.
 
 ```toml
 [agent_cli]
 provider = "claude"
+
+[curation.maintenance]
+enabled = true
+weekly = false
 ```
 
 See [CLI-agent settings](#cli-agent-config) or [standalone settings](#standalone-config)
@@ -287,10 +294,10 @@ Later edits to the template leave that copy unchanged. Keep credentials and
 personal paths out of shared files. Enable Git sync only after setting up a
 private upstream.
 
-Omit `[curation.maintenance]` to let each user choose during setup.
-In that case `--yes` defaults to `review`. To authorize unattended automatic
-cleanup, pass `--maintenance automatic` with `--yes`, even if the template
-already sets `automatic`. Keep the flag and any supplied mode consistent.
+Omit `[curation.maintenance].enabled` to let each user choose during setup.
+For unattended installation, `--yes` enables automatic maintenance by default.
+Use `--yes --no-maintenance` to disable it. If the template explicitly sets
+`enabled`, the installer keeps that choice and rejects a conflicting flag.
 
 ### Profiles
 
@@ -676,31 +683,46 @@ The runtime is intentionally small:
 
 ### Curation Execution and Recovery
 
-For a configured worker, edit this section in your own `rightmemory.toml` to
-change when maintenance runs. Installations without this section default to
-`off`. Manual maintenance remains available in every mode.
+For both joint and single-domain maintenance, the skill uses `curate begin`
+by default. The current assistant leads the task and delegates to native
+agents. If you explicitly ask to use the models in `rightmemory.toml`, the
+skill uses `curate run` instead.
+
+**Fresh installs with `--config` enable automatic maintenance by default.**
+Reinstalling preserves your store's `rightmemory.toml`. If you configure it
+manually or already have a store, a missing `enabled` key leaves automatic
+maintenance off. We recommend these settings for ongoing use.
 
 ```toml
 [curation.maintenance]
-mode = "review"  # off, review, automatic
+enabled = true
 weekly = false
+# reasoning_effort = "high"  # optional, Codex maintenance only
 ```
 
-When **any one** domain reaches $150\%$ of its own limit, maintenance covers
-Memory, Agent Guidance and Work Skills together. For example, the default
-guidance limit of 4,000 tokens triggers a review at 6,000 tokens. The parent
-reviews all three contributions and publishes one consistent result. The
-normal limits still apply to the result.
+Set `enabled = false` to skip both size and weekly checks. Retrieval sends
+no maintenance reminders. Automatic Update and manual maintenance remain available.
 
-Retrieval and submission can wake the worker. It checks sizes in the background
-and rechecks after updates. In `review` mode, the next CLI or MCP retrieval
-offers one reminder while the same reason persists. No edits or draft are
-created. After approval, run `rightmemory curate --root <memory-root> run
---mode maintain --domain all` to use the configured models. In `automatic`
-mode the worker runs the same maintenance without asking.
-Set `weekly = true` for an additional check seven days after the last successful
-local all-domain maintenance, initially measured from the settings file's
-modification time. Missed weeks produce a single review on the next activity.
+By default, configured maintenance uses each role's usual model and reasoning
+effort. Set `reasoning_effort` here to override the effort for the Codex parent
+and all Codex domain workers during maintenance, including explicit runs with
+`curate run --mode maintain`. This takes precedence over role-specific effort
+settings. Update, native agents, other providers and the maintenance schedule
+are unchanged.
+
+When enabled, retrieval and submission can wake the worker to check sizes
+in the background. It checks again after updates. When **any one** domain
+reaches $150\%$ of its own limit, the worker maintains Memory, Agent Guidance
+and Work Skills together without asking for approval. For example, 6,000
+guidance tokens trigger maintenance at the default 4,000-token limit. The
+parent reviews the three contributions and publishes one result within
+the normal limits.
+
+With automatic maintenance enabled, `weekly = true` also triggers maintenance
+seven days after the last successful local all-domain run. Before the first
+run, the interval starts at the settings file's modification time. After
+missed weeks the worker runs once on the next activity. External scheduled
+tasks run independently.
 
 Ready Updates take priority. Failed automatic maintenance has its own retry
 deadline. When safe, the worker releases its claim so Update can continue and
@@ -869,7 +891,7 @@ can override the defaults. Switching providers drops the other provider's
 model and effort. Without a global model, missing non-retrieval roles look
 for a configured writer, starting with `update`.
 
-Update and Maintenance use `[update.agent_cli]` for Memory. The parent,
+Configured Update and Maintenance use `[update.agent_cli]` for Memory. The parent,
 guidance and skills inherit it unless their own role settings override it.
 Configured parents dispatch these roles through RightMemory's configured
 workers. A native parent started with `curate begin` can still delegate to

@@ -83,9 +83,9 @@ class CurationWorkerTests(unittest.TestCase):
         self.assertEqual(state["failures"], {})
         self.assertNotIn("pid", state)
 
-    def _configure_maintenance(self, mode="automatic", *, weekly=False, words=6):
+    def _configure_maintenance(self, *, enabled=True, weekly=False, words=6):
         (self.root / "rightmemory.toml").write_text(
-            f'[curation.maintenance]\nmode = "{mode}"\nweekly = {str(weekly).lower()}\n'
+            f'[curation.maintenance]\nenabled = {str(enabled).lower()}\nweekly = {str(weekly).lower()}\n'
             '[curation.token_limits]\nguidance = 4\n', encoding="utf-8",
         )
         path = self.root / "learning/guidance/workshop.md"
@@ -94,7 +94,7 @@ class CurationWorkerTests(unittest.TestCase):
         return path
 
     def test_threshold_uses_each_individual_limit_and_includes_exactly_150_percent(self):
-        self.assertEqual(load_curation_maintenance_config(self.root).mode, "off")
+        self.assertFalse(load_curation_maintenance_config(self.root).enabled)
         path = self._configure_maintenance(words=5)
         self.assertFalse(maintenance_status(self.root)["due"])
         path.write_text(" word" * 6, encoding="utf-8")
@@ -102,9 +102,10 @@ class CurationWorkerTests(unittest.TestCase):
         self.assertTrue(status["due"])
         self.assertIsNone(status["weekly_at"])
         self.assertEqual(status["budgets"]["guidance"]["retained_text_tokens"], 6)
-        self._configure_maintenance("off")
+        self._configure_maintenance(enabled=False)
         self.assertFalse(maintenance_status(self.root)["due"])
-        for bad in ('mode = "always"', 'weekly = "false"', 'threshold = 2'):
+        for bad in ('mode = "review"', 'mode = "automatic"', 'enabled = "true"', 'enabled = 1',
+                    'weekly = "false"', 'threshold = 2'):
             (self.root / "rightmemory.toml").write_text("[curation.maintenance]\n" + bad)
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 load_curation_maintenance_config(self.root)
@@ -119,25 +120,53 @@ class CurationWorkerTests(unittest.TestCase):
             self.assertFalse(maintenance_status(self.root, now=start + timedelta(days=7))["due"])
             self.assertTrue(maintenance_status(self.root, now=start + timedelta(days=11))["due"])
 
-    def test_review_only_notifies_once_and_cached_retrieval_does_no_counting(self):
-        path = self._configure_maintenance("review")
+    def test_disabled_maintenance_ignores_both_triggers_and_retrieval_does_not_wake_it(self):
+        self._configure_maintenance(enabled=False, weekly=True)
+        status = maintenance_status(self.root, now=datetime.now(UTC) + timedelta(days=8))
+        self.assertFalse(status["due"])
+        self.assertFalse(status["weekly"])
+        self.assertIsNone(status["weekly_at"])
         service = Mock()
         service.notices.return_value = []
+        with patch.object(CurationWorker, "wake") as wake, \
+             patch("rightmemory.curation_worker.maintenance_status", side_effect=AssertionError):
+            wake_configured_curation(self.root, retrieved_head="first")
+            wake.assert_not_called()
+            self.assertEqual(self.worker.run(service), 0)
+        service.run.assert_not_called()
+
+    def test_enabled_maintenance_runs_once_and_cached_retrieval_does_no_counting(self):
+        path = self._configure_maintenance()
+        service = Mock()
+        service.notices.return_value = []
+
+        def finish(*args, **kwargs):
+            path.write_text("", encoding="utf-8")
+            return {"status": "completed"}
+
+        service.run.side_effect = finish
         with patch("rightmemory.retrieve_context.current_memory_head", return_value="first"):
             self.assertEqual(self.worker.run(service), 0)
-            self.assertTrue(self.worker.take_review_notice())
-            self.assertEqual(self.worker.run(service), 0)
-            self.assertIsNone(self.worker.take_review_notice())
+        service.run.assert_called_once_with("all", mode="maintain", scope=AUTOMATIC_MAINTENANCE_SCOPE)
         with patch.object(CurationWorker, "wake") as wake, \
              patch("rightmemory.curation_worker.maintenance_status", side_effect=AssertionError):
             wake_configured_curation(self.root, retrieved_head="first")
             wake.assert_not_called()
             wake_configured_curation(self.root, retrieved_head="second")
             wake.assert_called_once_with()
-        path.write_text("", encoding="utf-8")
-        self.worker.run(service)
-        self.assertFalse(self.worker.status()["maintenance_review"])
-        service.run.assert_not_called()
+
+    def test_switching_off_releases_an_interrupted_automatic_task_for_update(self):
+        self._configure_maintenance(enabled=False)
+        service = Mock()
+        interrupted = {"domain": "all", "mode": "maintain", "task_id": "interrupted",
+                       "ready": True, "scope": AUTOMATIC_MAINTENANCE_SCOPE, "status": "resume"}
+        update = {"domain": "all", "mode": "update", "ready": True}
+        service.notices.side_effect = [[interrupted], [update], []]
+        service.yield_failed_maintenance.return_value = True
+        service.run.return_value = {"status": "completed"}
+        self.assertEqual(self.worker.run(service), 0)
+        service.yield_failed_maintenance.assert_called_once_with("interrupted")
+        service.run.assert_called_once_with("all", mode="update", scope="")
 
     def test_failed_automatic_maintenance_yields_to_update_before_retrying_all(self):
         path = self._configure_maintenance()

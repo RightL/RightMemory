@@ -242,19 +242,29 @@ class DefaultMcpBackendTests(unittest.TestCase):
                 self.assertEqual(len(result.content), 1)
                 self.assertIsNone(result.structured_content)
 
-    def test_submit_does_not_consume_the_next_retrievals_maintenance_reminder(self):
-        backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())
-        server = create_mcp_server(backend.memory_root, backend=backend)
-        with (
-            patch.object(backend, "submit", return_value=None),
-            patch.object(backend, "_retrieve", return_value="context"),
-            patch("rightmemory.curation_worker.CurationWorker.status", return_value={"maintenance_review": "due"}),
-            patch("rightmemory.curation_worker.CurationWorker.take_review_notice", return_value="due") as take,
-        ):
-            call_tool(server, "rightmemory_submit", {"session_id": "s", "evidence": "observation"})
-            take.assert_not_called()
-            call_tool(server, "rightmemory_retrieve", {"session_id": "s", "need": "context"})
-            take.assert_called_once()
+    def test_switching_off_silences_stale_maintenance_failures_but_preserves_update_warnings(self):
+        from rightmemory.curation_worker import CurationWorker
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backend = DefaultMcpBackend(root, codex_runner=Mock())
+            worker = CurationWorker(root)
+            failure = {"attempts": 2, "error": "failed"}
+            state = {"failures": {"maintenance": failure}, "error": "maintenance: failed"}
+            worker._write(state)
+            self.assertIsNone(backend.actionable_warning())
+            path = root / "rightmemory.toml"
+            path.write_text("[curation.maintenance]\nenabled = true\n", encoding="utf-8")
+            self.assertIsNotNone(backend.actionable_warning())
+            path.write_text("[curation.maintenance]\nenabled = false\n", encoding="utf-8")
+            self.assertIsNone(backend.actionable_warning())
+            state["failures"]["all"] = failure
+            worker._write(state)
+            self.assertIsNotNone(backend.actionable_warning())
+            worker._write({"maintenance_error": "count failed"})
+            self.assertIsNone(backend.actionable_warning())
+            worker._write({"maintenance_error": "count failed", "error": "worker crashed"})
+            self.assertIsNotNone(backend.actionable_warning())
 
     def test_repeated_or_blocked_sync_warns_once_until_recovery(self):
         backend = DefaultMcpBackend(Path("/memory"), codex_runner=Mock())

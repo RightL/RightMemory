@@ -61,20 +61,44 @@ class InstallTarget:
 @dataclass(frozen=True)
 class InstallConfig:
     template: Path
-    maintenance: str | None
+    maintenance: bool | None
     yes: bool
     check_writes: bool
     codex_mcp: bool = False
 
 
-def _confirm(question: str) -> bool:
+def _confirm(question: str, *, default: bool = False) -> bool:
     try:
-        answer = input(f"{question} [y/N] ").strip().lower()
+        answer = input(f"{question} {'[Y/n]' if default else '[y/N]'} ").strip().lower()
     except EOFError:
         raise InstallError("no input available. Review the settings and pass --yes to confirm.") from None
     if answer not in {"", "y", "yes", "n", "no"}:
         raise InstallError("expected yes or no. No changes made.")
-    return answer in {"y", "yes"}
+    return default if not answer else answer in {"y", "yes"}
+
+
+def _set_initial_maintenance(source: str, enabled: bool) -> str:
+    """Set a missing switch in the new copy without rewriting the supplied template."""
+    settings = tomllib.loads(source)
+    curation = settings.get("curation", {})
+    value = str(enabled).lower()
+    if "maintenance" not in curation:
+        return source + f"\n\n[curation.maintenance]\nenabled = {value}\nweekly = false\n"
+
+    # A template may supply only weekly or reasoning_effort. Verify the insertion
+    # with TOML so a header in a multiline value can never redirect the edit.
+    curation["maintenance"]["enabled"] = enabled
+    lines = source.splitlines(keepends=True)
+    for index, line in enumerate(lines, 1):
+        if not line.lstrip().startswith("[") or "maintenance" not in line:
+            continue
+        candidate = "".join(lines[:index]).rstrip("\r\n") + f"\nenabled = {value}\n" + "".join(lines[index:])
+        try:
+            if tomllib.loads(candidate) == settings:
+                return candidate
+        except tomllib.TOMLDecodeError:
+            continue
+    raise InstallError(f"Set enabled = {value} explicitly in the template's [curation.maintenance] table.")
 
 
 def _read_install_config(setup: InstallConfig, install_mode: str) -> str:
@@ -99,6 +123,7 @@ def _read_install_config(setup: InstallConfig, install_mode: str) -> str:
         config.load_curation_batch_config(root)
         config.load_curation_history_config(root)
         config.load_curation_token_limits(root)
+        maintenance = config.load_curation_maintenance_config(root)
         config.load_insight_watch_config(root)
         config.load_pruner_config(root)
 
@@ -116,23 +141,23 @@ def _read_install_config(setup: InstallConfig, install_mode: str) -> str:
                       f"{agent.reasoning_effort or ''}".rstrip())
             elif runtime.model_id:
                 print(f"  {label}: {runtime.model_id}")
-        print("  Updates run automatically. Maintenance can rewrite or delete stored information.")
-        if isinstance(curation, dict) and "maintenance" in curation:
-            maintenance = config.load_curation_maintenance_config(root)
-            if setup.maintenance and setup.maintenance != maintenance.mode:
-                raise InstallError("--maintenance conflicts with [curation.maintenance].mode.")
-            if setup.yes and maintenance.mode == "automatic" and not setup.maintenance:
-                raise InstallError("Pass --maintenance automatic to confirm unattended cleanup with --yes.")
-        else:
-            mode = setup.maintenance
-            if mode is None:
-                automatic = not setup.yes and _confirm("Allow maintenance to run without asking first?")
-                mode = "automatic" if automatic else "review"
-            source += f'\n\n[curation.maintenance]\nmode = "{mode}"\nweekly = false\n'
+        print("  Updates run automatically. Automatic maintenance is strongly recommended.")
+        print("  Without it, memory, guidance and skills can grow indefinitely and become harder to manage.")
+        print("  When any category reaches 150% of its limit, RightMemory maintains all three.")
+        print("  This may edit or delete stored information without further approval.")
+        if "enabled" not in curation.get("maintenance", {}):
+            enabled = setup.maintenance
+            if enabled is None:
+                enabled = setup.yes or _confirm("Enable automatic maintenance?", default=True)
+            source = _set_initial_maintenance(source, enabled)
             path.write_bytes(source.encode("utf-8"))
             maintenance = config.load_curation_maintenance_config(root)
-        label = {"review": "ask before running", "automatic": "run automatically", "off": "off"}
-        print(f"  Maintenance: {label[maintenance.mode]}. Weekly: {'on' if maintenance.weekly else 'off'}.")
+        elif setup.maintenance is not None and setup.maintenance != maintenance.enabled:
+            raise InstallError("Maintenance flag conflicts with [curation.maintenance].enabled in the template.")
+        print(f"  Automatic maintenance: {'on' if maintenance.enabled else 'off'}. "
+              f"Weekly: {'on' if maintenance.weekly else 'off'}.")
+        if maintenance.reasoning_effort is not None:
+            print(f"  Maintenance reasoning effort for Codex roles: {maintenance.reasoning_effort}")
         if setup.check_writes:
             print("  Test Update and Maintenance in a disposable store using your CLI agent allowance.")
         return source
@@ -167,6 +192,8 @@ class Installer:
         target = self._inspect_target()
         self._print_layout()
         self._require_complete_existing_target(target)
+        if not setup and (self.memory_root / "rightmemory.toml").is_file():
+            config.load_curation_maintenance_config(self.memory_root)
         self._require_installable_tasks(allow_running_configured=True)
         codex = None
         if setup:
@@ -750,6 +777,9 @@ class Installer:
                 "  2. Write [retrieve.model] and a default writer [update.model] config to "
                 f"{self.memory_root}{separator}rightmemory.toml."
             )
+        if not (self.memory_root / "rightmemory.toml").is_file():
+            print("     For a new store, we strongly recommend enabled = true under [curation.maintenance].")
+            print("     This permits automatic edits and deletions when any category reaches 150% of its limit.")
         print(
             "  3. The default rightmemory-auto-orchestrator skill retrieves and submits "
             "qualifying evidence automatically according to its instructions."
@@ -864,15 +894,19 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--mode", choices=("assistant", "cli-agent", "standalone"), default="standalone")
     parser.add_argument("--config", type=Path, help="rightmemory.toml template for a fresh memory root")
     parser.add_argument("--codex-mcp", action="store_true", help="connect all Codex projects to this root")
-    parser.add_argument("--maintenance", choices=("review", "automatic"))
-    parser.add_argument("--yes", action="store_true", help="accept the settings (ask before maintenance by default)")
+    maintenance = parser.add_mutually_exclusive_group()
+    maintenance.add_argument("--maintenance", action="store_true", default=None,
+                             help="enable automatic maintenance (recommended default)")
+    maintenance.add_argument("--no-maintenance", action="store_false", dest="maintenance",
+                             help="disable automatic maintenance")
+    parser.add_argument("--yes", action="store_true", help="accept the settings without prompting")
     parser.add_argument("--check-writes", action="store_true", help="use CLI agents to test writes on a disposable root")
     parser.add_argument("paths", nargs="*", help="optional memory root and skills target")
     args = parser.parse_args(argv)
     if args.config and args.mode == "assistant":
         parser.error("--config requires --mode cli-agent or standalone")
-    if not args.config and (args.maintenance or args.yes or args.check_writes or args.codex_mcp):
-        parser.error("--maintenance, --yes, --check-writes and --codex-mcp require --config")
+    if not args.config and (args.maintenance is not None or args.yes or args.check_writes or args.codex_mcp):
+        parser.error("--maintenance, --no-maintenance, --yes, --check-writes and --codex-mcp require --config")
     if len(args.paths) not in {0, 2}:
         parser.error("provide either no paths or both <memory-root> and <skills-target>")
     if args.mode == "assistant" and not args.paths:

@@ -385,11 +385,10 @@ def collect_curation_section(memory_root: Path) -> tuple[SectionStatus, list[str
         weekly = "on" if maintenance["weekly"] else "off"
         due = "due" if maintenance["due"] else "not due"
         reason = f" ({maintenance['reason']})" if maintenance["reason"] else ""
-        detail.append(f"maintenance: {maintenance['mode']}, weekly {weekly}, {due}{reason}")
-        if maintenance["mode"] == "review":
-            detail.append("  Ask before running. The reminder creates no draft and makes no changes.")
+        enabled = "on" if maintenance["enabled"] else "off"
+        detail.append(f"automatic maintenance: {enabled}, weekly {weekly}, {due}{reason}")
         if maintenance["weekly_at"]:
-            detail.append(f"  weekly review due: {maintenance['weekly_at']}")
+            detail.append(f"  weekly maintenance due: {maintenance['weekly_at']}")
         for domain, budget in maintenance["budgets"].items():
             detail.append(f"  {domain}: {budget['retained_text_tokens']:,}/{budget['token_limit']:,} tokens")
     except (OSError, ValueError, RuntimeError) as exc:

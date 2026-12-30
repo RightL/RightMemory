@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from rightmemory import setup_check
-from rightmemory.config import MEMORY_ROOT_ENV, load_config, load_sync_config
+from rightmemory.config import MEMORY_ROOT_ENV, load_curation_maintenance_config, load_sync_config
 from rightmemory.embedding_retrieval import EmbeddingServiceError, ModelInfo
 from rightmemory.git_storage import git
 from rightmemory.learning import DOMAIN_ROLES
@@ -77,6 +77,7 @@ class SetupCheckTests(unittest.TestCase):
         self.config.write_text(
             '[agent_cli]\nprovider="codex"\nmodel="general"\nreasoning_effort="medium"\n'
             '[update.agent_cli]\nmodel="writer"\n[sync]\nenabled=true\n'
+            '[curation.maintenance]\nenabled=true\nweekly=true\nreasoning_effort="xhigh"\n'
             '[retrieve]\nbackend="embedding"\n[retrieve.embedding]\nurl="http://localhost:8301"\n'
             'api_key="example-only"\n', encoding="utf-8",
         )
@@ -92,7 +93,12 @@ class SetupCheckTests(unittest.TestCase):
                 self.assertEqual(Path(os.environ[MEMORY_ROOT_ENV]), root)
                 self.assertFalse(load_sync_config(root).enabled)
                 self.assertNotIn("example-only", (root / "rightmemory.toml").read_text(encoding="utf-8"))
-                self.assertEqual((config.agent_cli.model, config.agent_cli.reasoning_effort), ("writer", "medium"))
+                maintenance = load_curation_maintenance_config(root)
+                self.assertFalse(maintenance.enabled)
+                self.assertFalse(maintenance.weekly)
+                self.assertEqual(config.agent_cli.model, "writer")
+                expected_effort = {"update": "medium", "maintain": "xhigh"}[curation_mode]
+                self.assertEqual(config.agent_cli.reasoning_effort, expected_effort)
                 if config.role == "curation-parent":
                     service = LearningService(root)
                     for domain in DOMAIN_ROLES:
@@ -100,11 +106,9 @@ class SetupCheckTests(unittest.TestCase):
                     if curation_mode == "update":
                         git(config.memory_root, "add", "MEMORY.md")
                         git(config.memory_root, "commit", "-m", "memory: add a fixture")
-                else:
-                    self.assertEqual(config.agent_cli, load_config("update", self.root).agent_cli)
-                    if config.role == "update" and curation_mode == "update":
-                        with (config.memory_root / "MEMORY.md").open("a", encoding="utf-8") as stream:
-                            stream.write("\nThe club keeps a second spare locomotive.\n")
+                elif config.role == "update" and curation_mode == "update":
+                    with (config.memory_root / "MEMORY.md").open("a", encoding="utf-8") as stream:
+                        stream.write("\nThe club keeps a second spare locomotive.\n")
                 return "done"
 
             return SimpleNamespace(run_session_turn=run, cleanup=lambda: None)

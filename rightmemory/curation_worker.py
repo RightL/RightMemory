@@ -18,11 +18,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .config import load_curation_maintenance_config
-from .curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE, maintenance_status
+from .curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE, is_automatic_maintenance, maintenance_status
 from .learning import CURATION_SCOPES
 from .platform import (
     detached_process_kwargs, lock_file, lock_file_nonblocking, process_command,
-    process_exists, process_identity, python_module_child_env, rightmemory_command, unlock_file,
+    process_exists, process_identity, python_module_child_env, unlock_file,
 )
 
 
@@ -49,7 +49,7 @@ def wake_configured_curation(memory_root: Path, *, retrieved_head: str | None = 
     from .learning_service import LearningService
     if worker.has_work(LearningService(memory_root).notices()):
         return worker.wake(sync_succeeded=True)
-    if load_curation_maintenance_config(memory_root).mode != "off":
+    if load_curation_maintenance_config(memory_root).enabled:
         from .retrieve_context import current_memory_head
         head = current_memory_head(memory_root)
         if head:
@@ -58,10 +58,7 @@ def wake_configured_curation(memory_root: Path, *, retrieved_head: str | None = 
 
 
 def _work_key(notice: dict) -> str:
-    if (notice.get("mode") == "maintain" and notice.get("scope") == AUTOMATIC_MAINTENANCE_SCOPE
-            and notice["domain"] == "all"):
-        return "maintenance"
-    return notice["domain"]
+    return "maintenance" if is_automatic_maintenance(notice) else notice["domain"]
 
 
 class CurationWorker:
@@ -75,36 +72,13 @@ class CurationWorker:
         return {
             "live": self._live(state), "pid": state.get("pid"),
             "error": state.get("error") or state.get("maintenance_error"),
+            "maintenance_error": state.get("maintenance_error"),
             "maintenance_failure": failures.pop("maintenance", None),
-            "maintenance_review": state.get("maintenance_check", {}).get("review"),
             "failures": failures,
             "sync_failure": state.get("sync_failure"),
             "next_ready_at": state.get("next_ready_at"),
             "log_path": str(self.root / "worker.log"),
         }
-
-    def take_review_notice(self) -> str | None:
-        """Offer review once per outstanding condition, without claiming a task."""
-        if not self._read().get("maintenance_check", {}).get("review"):
-            return None
-        if load_curation_maintenance_config(self.memory_root).mode != "review":
-            return None
-        with self._locked("control.lock"):
-            state = self._read()
-            check = state.get("maintenance_check", {})
-            if not check.get("review") or check.get("announced"):
-                return None
-            check["announced"] = True
-            self._write(state)
-            command = rightmemory_command([
-                "rightmemory", "curate", "--root", str(self.memory_root),
-                "run", "--mode", "maintain", "--domain", "all",
-            ])
-            return (
-                f"RightMemory maintenance is due ({check['review']}). No cleanup has been drafted or run. "
-                "Ask the user for permission to run maintenance across Memory, Guidance and Skills. "
-                f"Only after approval, run this command using the configured models: {command}"
-            )
 
     def has_work(self, notices: list[dict]) -> bool:
         state = self._read()
@@ -125,7 +99,7 @@ class CurationWorker:
                 or any((self.memory_root / "learning" / "claims").glob("*.json"))
                 or any((self.memory_root / ".runtime" / "operations" / "outstanding").glob("*.json"))):
             return self.wake()
-        if retrieved_head and load_curation_maintenance_config(self.memory_root).mode != "off":
+        if retrieved_head and load_curation_maintenance_config(self.memory_root).enabled:
             check = state.get("maintenance_check", {})
             weekly_at = check.get("weekly_at")
             if (check.get("head") != retrieved_head
@@ -238,9 +212,9 @@ class CurationWorker:
             return [n for n in notices if _work_key(n) != "maintenance"]
 
     def _with_maintenance(self, service, notices: list[dict], just_maintained: bool) -> list[dict]:
-        mode = load_curation_maintenance_config(self.memory_root).mode
+        enabled = load_curation_maintenance_config(self.memory_root).enabled
         for item in notices:
-            if (_work_key(item) == "maintenance" and item.get("ready") and mode != "automatic"
+            if (not enabled and is_automatic_maintenance(item) and item.get("ready")
                     and item.get("status") == "resume"):
                 if not service.yield_failed_maintenance(item["task_id"]):
                     raise RuntimeError("interrupted automatic maintenance needs manual recovery")
@@ -248,7 +222,7 @@ class CurationWorker:
                 break
         if any(item.get("task_id") or item.get("ready") for item in notices):
             return notices
-        if mode == "off":
+        if not enabled:
             if self._read().get("maintenance_error"):
                 with self._locked("control.lock"):
                     state = self._read()
@@ -262,21 +236,18 @@ class CurationWorker:
         head = current_memory_head(self.memory_root)
         config_time = (self.memory_root / "rightmemory.toml").stat().st_mtime_ns
         check = maintenance_status(self.memory_root)
-        review = check["reason"] if check["mode"] == "review" else ""
         with self._locked("control.lock"):
             state = self._read()
             state.pop("maintenance_error", None)
             if just_maintained and check["due"]:
                 # Never loop on a failed local completion index write.
                 state["maintenance_error"] = "maintenance still due after completion. Check rightmemory status."
-            previous = state.get("maintenance_check", {})
             state["maintenance_check"] = {
-                "head": head, "config_time": config_time, "review": review,
-                "announced": previous.get("review") == review and previous.get("announced", False),
+                "head": head, "config_time": config_time,
                 "weekly_at": None if check["due"] else check["weekly_at"],
             }
             self._write(state)
-        if not just_maintained and check["due"] and check["mode"] == "automatic":
+        if not just_maintained and check["due"]:
             return [*notices, {"domain": "all", "mode": "maintain", "ready": True,
                                "scope": AUTOMATIC_MAINTENANCE_SCOPE}]
         return notices

@@ -24,6 +24,8 @@ from rightmemory.config import (
     load_config,
     load_curation_batch_config,
     load_curation_history_config,
+    load_curation_maintenance_config,
+    load_curation_role_config,
     load_curation_token_limits,
     load_insight_watch_config,
     load_pruner_config,
@@ -66,6 +68,43 @@ class ConfigTests(unittest.TestCase):
                 path.write_text(f"[curation.history]\n{field}\n", encoding="utf-8")
                 with self.assertRaises(ValueError):
                     load_curation_history_config(root)
+
+    def test_maintenance_effort_only_overrides_codex_during_maintenance(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            path = root / "rightmemory.toml"
+            base = (
+                '[agent_cli]\nprovider="codex"\nreasoning_effort="medium"\n'
+                '[update.agent_cli]\nmodel="writer"\nreasoning_effort="high"\n'
+                '[curation-parent.agent_cli]\nmodel="reviewer"\nreasoning_effort="low"\n'
+                '[guidance-curator.agent_cli]\nprovider="claude"\nmodel="guide"\n'
+                '[skills-curator.model]\nmodel_id="openai/skills"\n'
+            )
+            path.write_text(base, encoding="utf-8")
+            roles = (CURATION_PARENT_ROLE, "update", "guidance-curator", "skills-curator")
+            original = {role: load_config(role, root) for role in roles}
+            for role in roles:
+                self.assertEqual(load_curation_role_config(role, root, mode="maintain"), original[role])
+
+            path.write_text(base + '[curation.maintenance]\nreasoning_effort="xhigh"\n', encoding="utf-8")
+            for role in roles:
+                with self.subTest(role=role):
+                    self.assertEqual(load_curation_role_config(role, root, mode="update"), original[role])
+                    expected = original[role]
+                    if role in (CURATION_PARENT_ROLE, "update"):
+                        expected = replace(expected, agent_cli=replace(expected.agent_cli, reasoning_effort="xhigh"))
+                    self.assertEqual(load_curation_role_config(role, root, mode="maintain"), expected)
+            self.assertEqual(load_config("retrieve", root).agent_cli.reasoning_effort, "medium")
+
+    def test_maintenance_rejects_invalid_effort(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            for value in ('"unknown"', 'false', '1'):
+                (root / "rightmemory.toml").write_text(
+                    f"[curation.maintenance]\nreasoning_effort={value}\n", encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, r"\[curation\.maintenance\]\.reasoning_effort"):
+                    load_curation_maintenance_config(root)
 
     def test_curation_batch_defaults_and_overrides(self):
         with tempfile.TemporaryDirectory() as tempdir:

@@ -29,7 +29,7 @@ class StatusDashboardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "rightmemory.toml").write_text(
-                '[curation.maintenance]\nmode = "review"\n[curation.token_limits]\nmemory = 1\n',
+                '[curation.maintenance]\nenabled = true\n[curation.token_limits]\nmemory = 1\n',
                 encoding="utf-8",
             )
             (root / "MEMORY.md").write_text("# Test domain {#test-domain}\n", encoding="utf-8")
@@ -53,7 +53,7 @@ class StatusDashboardTests(unittest.TestCase):
             self.assertEqual(section.state, "needs recovery")
             self.assertIn("last Update (all): no changes at 2026-02-01T10:00:00Z", section.detail)
             self.assertIn("last Maintenance (memory): saved changes", section.detail)
-            self.assertIn("maintenance: review, weekly off, due", section.detail)
+            self.assertIn("automatic maintenance: on, weekly off, due", section.detail)
             self.assertIn("2026-02-02T11:00:00Z", section.detail)
             self.assertIn("2026-02-02T12:00:00Z", section.detail)
             self.assertTrue(any("cleanup failed" in issue for issue in issues))

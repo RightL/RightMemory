@@ -24,14 +24,32 @@ with `--config <settings.toml>` for a fresh store. Global Codex registration
 now requires explicit `--codex-mcp`. Reinstall with the same mode and paths
 and omit both flags. Existing stores keep their settings and registration.
 To change models, edit the local `rightmemory.toml`. Use `[agent_cli]` for
-general defaults and `[update.agent_cli]` for Update and Maintenance.
+general defaults and `[update.agent_cli]` for configured Update and Maintenance.
 Explicit role overrides, including `[curation-parent.agent_cli]`, take
 precedence. Configured parents now require configured domain workers.
-To enable activity-triggered
-maintenance, set [`curation.maintenance`](../README.md#curation-execution-and-recovery)
-in the local `rightmemory.toml`. Omitting the section leaves it off.
-External scheduled tasks are independent and remain unchanged. The local
-completion history shown by `rightmemory status` starts with new completions.
+
+Refresh the maintenance skills to have the current assistant lead manual
+maintenance by default, including in CLI-agent and standalone installations.
+Ask explicitly to use the configured models for a manual task.
+
+Automatic maintenance uses a boolean [`enabled`](../README.md#curation-execution-and-recovery)
+in `[curation.maintenance]`. If your local `rightmemory.toml` or an installation
+template contains `mode` in this table, replace it before upgrading. Use
+`enabled = false` for the former `off` or `review` settings. Use `enabled = true`
+only for automatic edits and deletions without approval. Retrieval no longer
+offers reminders. The installer rejects the old key and leaves the file intact.
+
+Existing stores with no `enabled` key stay off on reinstall, even with
+`weekly = true`. For fresh installs with `--config`, pressing Enter at the
+maintenance prompt or using `--yes` now enables automatic maintenance unless
+the template disables it. In unattended install scripts, replace
+`--maintenance review` with `--no-maintenance` and drop `--maintenance automatic`.
+External scheduled tasks are independent.
+The local completion history shown by `rightmemory status` starts with new completions.
+
+To set a different Codex reasoning effort for configured maintenance,
+upgrade the runtime before adding `reasoning_effort` to `[curation.maintenance]`.
+Older runtimes reject the key. Omit it to retain each role's existing effort.
 
 There is one submission route: `rightmemory submit` or the MCP tool `rightmemory_submit`. A parent coordinates Memory, guidance, and skills against the same evidence, reviews their combined changes in one isolated worktree, and publishes once. `rightmemory curate begin` and `run` default to `--domain all`; Update requires that scope. Single-domain Maintain remains available with `--domain memory|guidance|skills --mode maintain --scope "..."`. The former `update submit/pull/undo`, `assistant submit/update`, `learning ...`, and `guidance submit` interfaces are removed. Update is still the internal Memory role and default writer configuration name; the new internal `curation-parent` role inherits that configuration unless overridden.
 
