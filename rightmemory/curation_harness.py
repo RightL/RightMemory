@@ -23,7 +23,7 @@ _DOCUMENTS = (
     "MEMORY.md", "MEMORY_*.md", "PURSUITS.md", "PURSUIT_*.md", "corrections.md",
     "learning/guidance/*.md", "learning/experiences/*.md", "learning/skills/*/*",
 )
-_DEFAULT_CONTEXT_WINDOW = 65_536
+_DEFAULT_CONTEXT_WINDOW = 262_144
 _READ_TOOLS = ("list_files", "grep", "read_file")
 _FILE_TOOLS = (*_READ_TOOLS, "edit_file")
 

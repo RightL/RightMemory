@@ -697,7 +697,7 @@ correct files in the selected domains, and owns validation and Git writes.
 Standalone Update and Maintenance automatically compact long runs.
 When the next request would use over $85\%$ of the model's context window,
 the same model summarizes earlier work and keeps recent messages intact.
-If the window size is unknown, RightMemory assumes 65,536 tokens. Summary
+If the window size is unknown, RightMemory assumes 262,144 tokens. Summary
 requests count toward the agent's request budget. Compaction changes only
 what the model sees in subsequent requests, leaving stored files untouched.
 

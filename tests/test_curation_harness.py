@@ -117,9 +117,12 @@ class CurationHarnessTests(unittest.TestCase):
         source.write_text("Birds in spring\n" * 8000, encoding="utf-8")
         config = RuntimeConfig(role="update", memory_root=self.root, model_id="fixture")
 
-        # The same workload fills the default window but fits a larger known window.
-        for window, expected in [(None, 1), (131_072, 0)]:
-            with self.subTest(window=window):
+        # Known windows on either side of the 256K default take precedence.
+        for window, tokens_per_page, expected in [
+            (None, 5_500, 0), (65_536, 5_500, 1),
+            (None, 22_500, 1), (524_288, 22_500, 0),
+        ]:
+            with self.subTest(window=window, tokens_per_page=tokens_per_page):
                 pages = summaries = 0
 
                 def respond(_messages, info):
@@ -131,7 +134,7 @@ class CurationHarnessTests(unittest.TestCase):
                         return ModelResponse(parts=[TextPart("Done")])
                     read = call("read_learning", source_id="L#guidance/field.md", offset=pages * 12_000)
                     pages += 1
-                    return ModelResponse(parts=[read], usage=RequestUsage(input_tokens=pages * 5_500))
+                    return ModelResponse(parts=[read], usage=RequestUsage(input_tokens=pages * tokens_per_page))
 
                 model = FunctionModel(respond, profile=ModelProfile(context_window=window))
                 with patch("rightmemory.runtime.build_model", return_value=model):
