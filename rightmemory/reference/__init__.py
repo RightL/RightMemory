@@ -32,6 +32,9 @@ REFERENCE_FILES: dict[ReferenceName, str] = {
     "edit-correction": "RIGHTMEMORY_EDIT_CORRECTION_RULES.md",
     "shared-view": "SHARED_VIEW_RULES.md",
     "retrieve-contract": "RETRIEVE_CONTRACT.md",
+}
+
+EXAMPLE_FILES: dict[ReferenceName, str] = {
     "memory-example": "MEMORY.example.md",
     "pursuit-example": "PURSUITS.example.md",
     "guidance-example": "AGENT_GUIDANCE.example.md",
@@ -41,11 +44,11 @@ REFERENCE_FILES: dict[ReferenceName, str] = {
 
 
 def read_reference(name: ReferenceName) -> str:
-    filename = REFERENCE_FILES[name]
-    if filename.endswith(".example.md"):
+    filename = EXAMPLE_FILES.get(name)
+    if filename is not None:
         # Top-level example files are packaged alongside rightmemory/__init__.py.
         example = resources.files("rightmemory").joinpath(filename)
         if not example.is_file():
             example = Path(__file__).resolve().parents[2] / filename
         return example.read_text(encoding="utf-8")
-    return resources.files(__package__).joinpath(filename).read_text(encoding="utf-8")
+    return resources.files(__package__).joinpath(REFERENCE_FILES[name]).read_text(encoding="utf-8")

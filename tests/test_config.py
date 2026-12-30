@@ -32,7 +32,7 @@ from rightmemory.config import (
     load_sync_config,
 )
 from rightmemory.isolated_write import IsolatedWriteResult, MainMemoryDirtyError
-from rightmemory.reference import REFERENCE_FILES
+from rightmemory.reference import EXAMPLE_FILES, REFERENCE_FILES
 from rightmemory.provider_sessions import ProviderSessionStore
 from rightmemory.provider_threads import ProviderThreadStore
 from rightmemory.prune import PruneDueStatus
@@ -3538,6 +3538,13 @@ class PackageReferenceTests(unittest.TestCase):
         for filename in REFERENCE_FILES.values():
             self.assertTrue((Path("rightmemory") / "reference" / filename).is_file())
         self.assertNotIn("rightmemory/semantic_upgrades", force_include)
+
+    def test_standalone_examples_ship_with_the_package(self):
+        pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+        force_include = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+        for filename in EXAMPLE_FILES.values():
+            self.assertTrue(Path(filename).is_file())
+            self.assertEqual(force_include.get(filename), f"rightmemory/{filename}")
 
 
 def load_sync_config_for_test(memory_root: Path, enabled: bool):
