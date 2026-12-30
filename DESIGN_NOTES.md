@@ -165,10 +165,12 @@ while fencing their old owner. Domain attempt ids reject stale completions; chil
 completion leaves live files and evidence receipts unchanged. In every execution mode,
 domain agents can work in parallel on their assigned files. The parent waits for them,
 reviews the combined result, and makes any needed corrections before committing.
-Standalone curators share a searchable document view so that a worker can
-check related material in another domain. Pydantic AI Harness handles file
-search, reads and exact replacements. RightMemory uses the same ownership
-rule for edits, retained-text counts and publication. Only the parent can
+Standalone roles share Harness file search and exact replacements. RightMemory
+pages text by line and column because a line-only cursor can skip the end of
+a long line. It tracks the bytes read or written so a later change on disk
+cannot silently count as a fresh read. Curators can check related material
+in another domain. RightMemory uses the same ownership rule for edits,
+retained-text counts and publication. Only the parent can
 stage and commit the combined result. CLI-agent and host-provided subagents
 use their own file tools, with assigned ownership and parent review.
 A whole-worktree comparison cannot attribute edits to one worker while others are
@@ -178,8 +180,9 @@ Long curation runs can fill the model's context with evidence alone.
 Harness asks the current model to summarize older messages as the window
 fills, keeping roughly a quarter of the window for recent work in full.
 The default window lets local models use this trigger without extra setup.
-If a provider reports an earlier overflow and a summary is unavailable,
-Harness can still clear older document lookups and retry.
+An earlier provider overflow can mean the assumed window was too large.
+Harness tries to clear older document and evidence lookups first, so a
+retry can fit even when a summary would retain too much history.
 
 Native Retrieve prepares access to real source files and a compact learning index,
 then returns an attributed handoff with native file tools. This shares storage and

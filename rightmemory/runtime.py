@@ -1741,13 +1741,16 @@ class RightMemoryRuntime:
             "tools": self._agent_tools(),
             "retries": self.config.max_tool_retries,
         }
-        if self._is_curation_task:
-            from .curation_harness import curation_capabilities
+        if self.config.role != "retrieve":
+            from .standalone_harness import file_capabilities
 
-            kwargs["capabilities"] = curation_capabilities(
-                self.tools, context_window=model.context_window,
+            kwargs["capabilities"] = file_capabilities(self.tools, self._trace if self.config.debug_trace else None)
+        if self._is_curation_task:
+            from .standalone_harness import curation_capabilities
+
+            kwargs["capabilities"] += curation_capabilities(
+                self.tools, context_window=model.context_window, model_settings=self.config.model_kwargs,
                 recount=self.count_curation_tokens if self._curation_mode == "maintain" else None,
-                trace=self._trace if self.config.debug_trace else None,
             )
         if self.config.role == "retrieve":
             kwargs["output_type"] = RetrieveSelection
@@ -1790,8 +1793,6 @@ class RightMemoryRuntime:
         )
 
     def _agent_tools(self) -> list[Callable[..., Any]]:
-        if self._is_curation_task:
-            return self._curation_tools()
         if self.config.role == "retrieve":
             return [
                 self._agent_tool(self.tools.read_detail),
@@ -1801,62 +1802,48 @@ class RightMemoryRuntime:
                 self._agent_tool(self.tools.read_learning),
                 self._agent_tool(self.tools.search_learning),
             ]
-        read_tools = [
-            self._agent_tool(self.tools.glob),
-            self._agent_tool(self.tools.grep),
-            self._agent_tool(self.tools.read),
-            self._agent_tool(self.tools.read_command),
-            self._agent_tool(self.tools.outline_file),
-        ]
-        if self.config.role in {CURATION_PARENT_ROLE, *DOMAIN_ROLES.values()}:
-            read_tools.extend([
+        role = self.config.role
+        tools = [self._agent_tool(self.tools.read_file)]
+        if role != "historian":
+            tools.extend([
+                self._agent_tool(self.tools.create_file),
+                self._agent_tool(self.tools.rename_file),
+                self._agent_tool(self.tools.delete_file),
+            ])
+        if self._is_curation_task:
+            tools.extend(self._curation_tools())
+            if role != CURATION_PARENT_ROLE:
+                return tools  # The parent validates and commits the shared worktree.
+        elif role in {CURATION_PARENT_ROLE, *DOMAIN_ROLES.values()}:
+            tools.extend([
                 self._agent_tool(self.tools.read_learning),
                 self._agent_tool(self.tools.search_learning),
             ])
             if self._curation_mode == "maintain":
-                read_tools.append(self._agent_tool(self.count_curation_tokens))
-        if self.config.role != "insight":
-            read_tools.append(self._agent_tool(self.tools.validate_memory))
-        if self.config.role in HISTORY_READ_ROLES:
-            read_tools.extend(
-                [
-                    self._agent_tool(self.tools.git_log),
-                    self._agent_tool(self.tools.git_show_file),
-                ]
-            )
-        if self.config.role == "historian":
-            return read_tools
-        write_tools = [
-            *read_tools,
-            self._agent_tool(self.tools.edit_file),
-            self._agent_tool(self.tools.create_file),
-            self._agent_tool(self.tools.delete_file),
-            self._agent_tool(self.tools.rename_file),
-            self._agent_tool(self.tools.git_status),
-            self._agent_tool(self.tools.git_diff),
-            self._agent_tool(self.tools.git_add),
-            self._agent_tool(self.tools.git_commit),
-        ]
-        if self.config.role == "sync-reconciler":
-            write_tools.append(self._agent_tool(self.tools.git_discard))
-        if self.config.role == "shared-view-builder":
-            write_tools.extend(
-                [
-                    self._agent_tool(self.tools.create_extractive_file_view),
-                    self._agent_tool(self.tools.create_generative_file_view),
-                    self._agent_tool(self.tools.create_question_view),
-                ]
-            )
-        if self.config.sync.enabled and self.config.role in SYNC_TOOL_ROLES:
-            write_tools.append(self._agent_tool(self.sync_push))
-        return write_tools
+                tools.append(self._agent_tool(self.count_curation_tokens))
+        if role != "insight":
+            tools.append(self._agent_tool(self.tools.validate_memory))
+        if role in HISTORY_READ_ROLES:
+            tools.extend([self._agent_tool(self.tools.git_log), self._agent_tool(self.tools.git_show_file)])
+        tools.extend([self._agent_tool(self.tools.git_status), self._agent_tool(self.tools.git_diff)])
+        if role == "historian":
+            return tools
+        tools.extend([self._agent_tool(self.tools.git_add), self._agent_tool(self.tools.git_commit)])
+        if role == "sync-reconciler":
+            tools.append(self._agent_tool(self.tools.git_discard))
+        if role == "shared-view-builder":
+            tools.extend([
+                self._agent_tool(self.tools.create_extractive_file_view),
+                self._agent_tool(self.tools.create_generative_file_view),
+                self._agent_tool(self.tools.create_question_view),
+                self._agent_tool(self.tools.create_or_update_share_relationship),
+            ])
+        if self.config.sync.enabled and role in SYNC_TOOL_ROLES:
+            tools.append(self._agent_tool(self.sync_push))
+        return tools
 
     def _curation_tools(self) -> list[Callable[..., Any]]:
-        tools = [
-            self._agent_tool(self.tools.create_file),
-            self._agent_tool(self.tools.rename_file),
-            self._agent_tool(self.tools.delete_file),
-        ]
+        tools = []
         if self._curation_mode == "update":
             from .curation_history import history_search_description
 
@@ -1873,14 +1860,7 @@ class RightMemoryRuntime:
                 # Pydantic AI forbids running another agent from a synchronous tool.
                 return await asyncio.to_thread(dispatch, domain, instructions)
 
-            tools.extend([
-                run_curator_tool,
-                self._agent_tool(self.tools.git_status),
-                self._agent_tool(self.tools.git_diff),
-                self._agent_tool(self.tools.validate_memory),
-                self._agent_tool(self.tools.git_add),
-                self._agent_tool(self.tools.git_commit),
-            ])
+            tools.append(run_curator_tool)
         return tools
 
     def search_past_candidates(self, need: str, limit: int = 10, offset: int = 0) -> dict[str, Any]:

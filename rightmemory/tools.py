@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import re
-import shlex
 import subprocess
-from difflib import SequenceMatcher
 from hashlib import sha256
 from pathlib import Path
 
@@ -47,16 +45,9 @@ from .shared_view_questions import validate_question_view_source, write_question
 
 FULL_READ_LINE_LIMIT = 200
 READ_TOOL_LINE_LIMIT = 2000
-COMMAND_OUTPUT_CHAR_LIMIT = 30000
-MAX_LIST_FILES = 500
-MAX_SEARCH_MATCHES = 200
-MAX_OUTLINE_ITEMS = 500
+READ_CHAR_LIMIT = 50_000
 COMMIT_MESSAGE_LINE_LIMIT = 120
-MAX_CLOSE_MATCHES = 3
-MAX_EDIT_MATCH_LINES = 8
-MAX_MATCH_PREVIEW_CHARS = 180
 
-HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 INSIGHT_LOG_FILE_RE = re.compile(r"^insight_logs/[A-Za-z0-9_.-]+\.md$")
 SHARED_VIEW_REGISTRY_PATH = "shared_views.toml"
 SHARE_REGISTRY_PATH = "shares.toml"
@@ -70,23 +61,44 @@ PRUNE_SUBJECT_PREFIX = "prune:"
 UPDATE_WRITE_ROLES = {"update"}
 PURSUIT_MAP_WRITE_ROLES = {"pursuit-map"}
 CURATOR_DOMAINS = {"guidance-curator": "guidance", "skills-curator": "skills"}
-CURATOR_READ_ROLES = {*CURATOR_DOMAINS, CURATION_PARENT_ROLE}
-CORRECTIONS_READ_ROLES = {"update", "sync-reconciler", *CURATOR_READ_ROLES}
+CURATOR_READ_ROLES = {*DOMAIN_ROLES.values(), CURATION_PARENT_ROLE}
+CORRECTIONS_READ_ROLES = {"sync-reconciler", *CURATOR_READ_ROLES}
 LEARNING_READ_ROLES = {"retrieve", *CORRECTIONS_READ_ROLES}
 INSIGHT_ROLES = {"insight"}
-RETRIEVE_ROLES = {"retrieve"}
 SYNC_RECONCILER_ROLES = {"sync-reconciler"}
 SHARED_VIEW_BUILDER_ROLES = {"shared-view-builder"}
 INSIGHT_READ_PATHS = ("MEMORY.md", "MEMORY_*.md", "insight_logs/*.md")
-RETRIEVE_READ_PATHS = (
-    "MEMORY.md", "MEMORY_*.md", "PURSUITS.md", "PURSUIT_*.md",
-    "learning/**/*",
+CURATION_READ_PATHS = (
+    "MEMORY.md", "MEMORY_*.md", "PURSUITS.md", "PURSUIT_*.md", "corrections.md",
+    "learning/guidance/*.md", "learning/experiences/*.md", "learning/skills/*/*",
 )
 CORRECTIONS_PATH = "corrections.md"
+_INTERNAL_PATHS = (".git", ".runtime", "rightmemory.toml")
 CORRECTIONS_CAPACITY_ERROR_RE = re.compile(
     rf"^corrections\.md contains \d+ entries; at most "
     rf"{CORRECTION_COLLECTION_MAX_ENTRIES} are allowed$"
 )
+
+
+def _file_page(text: str, offset: int, limit: int, column: int) -> tuple[list[str], tuple[int, int] | None]:
+    """Return one page of source text and the exact position of the next character."""
+    lines = text.splitlines() or [""]
+    if offset > len(lines) or column > len(lines[offset - 1]) + 1:
+        raise ValueError(f"position outside file ({len(lines)} lines)")
+    page = []
+    remaining = READ_CHAR_LIMIT
+    for number in range(offset, min(offset + limit, offset + READ_TOOL_LINE_LIMIT, len(lines) + 1)):
+        start = column - 1 if number == offset else 0
+        line = lines[number - 1]
+        part = line[start:start + remaining]
+        page.append(part)
+        if start + len(part) < len(line):
+            return page, (number, start + len(part) + 1)
+        remaining -= len(part) + 1
+        if remaining <= 0:
+            break
+    following = offset + len(page)
+    return page, (following, 1) if following <= len(lines) else None
 
 
 class MemoryTools:
@@ -94,54 +106,30 @@ class MemoryTools:
         self.memory_root = memory_root.resolve()
         self.role = role
         self.curation_domains = curation_domains(curation_scope)
-        self._read_signatures: dict[Path, str] = {}
+        self._read_signatures: dict[Path, tuple[bytes, bool]] = {}
 
-    def list_files(self, pattern: str = "*.md") -> list[str]:
-        """List files under the RightMemory root that match a glob pattern."""
-        pattern = pattern.strip() or "*.md"
-        pattern = self._normalize_glob_pattern(pattern)
-        paths = [
-            path.relative_to(self.memory_root).as_posix()
-            for path in self.memory_root.glob(pattern)
-            if path.is_file() and self._is_under_root(path) and self._is_allowed_read_file(path)
-        ]
-        paths.sort()
-        if len(paths) > MAX_LIST_FILES:
-            raise ValueError(f"pattern matched more than {MAX_LIST_FILES} files; use a narrower pattern")
-        return paths
-
-    def glob(self, pattern: str = "*.md", path: str = ".") -> list[str]:
-        """Find files under the RightMemory root by glob pattern."""
-        pattern = pattern.strip() or "**/*"
-        base = self._resolve_path(path)
-        if not base.is_dir():
-            raise ValueError(f"glob path is not a directory: {path}")
-        self._check_allowed_read_search_dir(base, path)
-        raw_pattern = Path(pattern)
-        if raw_pattern.is_absolute() or ".." in raw_pattern.parts:
-            raise ValueError("glob pattern must be relative and must not contain '..'")
-        files = [
-            item
-            for item in base.glob(pattern)
-            if item.is_file() and self._is_under_root(item) and self._is_allowed_read_file(item)
-        ]
-        files.sort(key=lambda item: (-item.stat().st_mtime, item.relative_to(self.memory_root).as_posix()))
-        if len(files) > MAX_LIST_FILES:
-            raise ValueError(f"pattern matched more than {MAX_LIST_FILES} files; use a narrower pattern")
-        return [item.relative_to(self.memory_root).as_posix() for item in files]
-
-    def read(self, path: str, offset: int = 1, limit: int = READ_TOOL_LINE_LIMIT) -> str:
-        """Read a line-numbered file range under the RightMemory root."""
+    def read_file(self, path: str, offset: int = 1, limit: int = READ_TOOL_LINE_LIMIT, column: int = 1) -> str:
+        """Read numbered lines. Use the returned offset and column to continue a long page (both start at 1)."""
         resolved = self._allowed_read_path(path)
-        lines = self._read_lines(resolved, path)
-        self._validate_positive("offset", offset)
-        self._validate_positive("limit", limit)
-        end = min(len(lines), offset + limit - 1)
-        if offset > len(lines):
-            return f"[empty: offset {offset} exceeds file length {len(lines)}]"
-        output = self._format_lines(lines, offset, end)
-        if end < len(lines):
-            output += f"\n[truncated: showing lines {offset}-{end} of {len(lines)}; use offset/limit for more]"
+        if min(offset, limit, column) < 1:
+            raise ValueError("offset, limit and column start at 1")
+        if not resolved.is_file():
+            raise FileNotFoundError(f"file not found: {path}")
+        if resolved.stat().st_size > 64 * 1024 * 1024:
+            raise ValueError(f"{path} exceeds the 64 MiB file limit")
+        data = resolved.read_bytes()
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        if text is None or "\x00" in text:
+            return f"{path} is a binary or non-UTF-8 file ({len(data):,} bytes)"
+        page, next_position = _file_page(text, offset, limit, column)
+        self.record_version(resolved, data)
+        output = "\n".join(f"{number}: {line}" for number, line in enumerate(page, offset))
+        if next_position:
+            line, column = next_position
+            output += f"\n[continue with offset={line}, column={column}]"
         return output
 
     def read_skill(self, skill_id: str) -> str:
@@ -246,208 +234,6 @@ class MemoryTools:
             return self._missing_typed_backing_message("M# Markdown", clean_id, "M#")
         return self._read_numbered_source(reference.path, f"M#{clean_id}")
 
-    def read_file(
-        self,
-        path: str,
-        start_line: int | None = None,
-        end_line: int | None = None,
-        max_lines: int = FULL_READ_LINE_LIMIT,
-    ) -> str:
-        """Read a file under the RightMemory root, optionally by inclusive line range."""
-        resolved = self._allowed_read_path(path)
-        lines = self._read_lines(resolved, path)
-        self._validate_positive("max_lines", max_lines)
-
-        start = 1 if start_line is None else start_line
-        if end_line is None:
-            end = min(len(lines), start + max_lines - 1)
-        else:
-            end = min(end_line, start + max_lines - 1)
-        if start < 1:
-            raise ValueError("start_line must be >= 1")
-        if end < start:
-            raise ValueError("end_line must be >= start_line")
-        end = min(end, len(lines))
-
-        output = self._format_lines(lines, start, end)
-        if end < len(lines) and (end_line is None or end < end_line):
-            output += (
-                f"\n[truncated: showing lines {start}-{end} of {len(lines)}; "
-                "use start_line/end_line or search_files/read_around for more]"
-            )
-        return output
-
-    def read_around(self, path: str, line_number: int, context_lines: int = 40) -> str:
-        """Read a window of lines around a target line in a file under the RightMemory root."""
-        resolved = self._allowed_read_path(path)
-        lines = self._read_lines(resolved, path)
-        self._validate_positive("line_number", line_number)
-        if context_lines < 0:
-            raise ValueError("context_lines must be >= 0")
-        if line_number > len(lines):
-            raise ValueError(f"line_number exceeds file length: {len(lines)}")
-        start = max(1, line_number - context_lines)
-        end = min(len(lines), line_number + context_lines)
-        return self._format_lines(lines, start, end)
-
-    def search_files(
-        self,
-        query: str,
-        pattern: str = "*.md",
-        context_lines: int = 2,
-        max_matches: int = 50,
-        case_sensitive: bool = False,
-    ) -> str:
-        """Search matching files and return matched lines with nearby context."""
-        query = query.strip()
-        if not query:
-            raise ValueError("query must not be empty")
-        if context_lines < 0:
-            raise ValueError("context_lines must be >= 0")
-        self._validate_positive("max_matches", max_matches)
-        max_matches = min(max_matches, MAX_SEARCH_MATCHES)
-
-        needle = query if case_sensitive else query.lower()
-        blocks: list[str] = []
-        match_count = 0
-        for relative_path in self.list_files(pattern):
-            resolved = self._resolve_path(relative_path)
-            lines = self._read_lines(resolved, relative_path)
-            for index, line in enumerate(lines, start=1):
-                haystack = line if case_sensitive else line.lower()
-                if needle not in haystack:
-                    continue
-                match_count += 1
-                start = max(1, index - context_lines)
-                end = min(len(lines), index + context_lines)
-                blocks.append(f"{relative_path}:{index} match\n" + self._format_lines(lines, start, end))
-                if match_count >= max_matches:
-                    return "\n\n".join(blocks) + f"\n[truncated: reached max_matches={max_matches}]"
-
-        if not blocks:
-            return "no matches"
-        return "\n\n".join(blocks)
-
-    def grep(
-        self,
-        pattern: str,
-        path: str | None = None,
-        glob: str = "*.md",
-        context_lines: int = 0,
-        max_matches: int = 50,
-        case_sensitive: bool = True,
-    ) -> str:
-        """Search file contents with a Python regex and return file:line matches."""
-        if not pattern:
-            raise ValueError("pattern must not be empty")
-        if context_lines < 0:
-            raise ValueError("context_lines must be >= 0")
-        self._validate_positive("max_matches", max_matches)
-        max_matches = min(max_matches, MAX_SEARCH_MATCHES)
-        flags = 0 if case_sensitive else re.IGNORECASE
-        try:
-            regex = re.compile(pattern, flags)
-        except re.error as exc:
-            raise ValueError(f"invalid regex pattern: {exc}") from exc
-
-        blocks: list[str] = []
-        for relative_path in self._grep_paths(path, glob):
-            resolved = self._resolve_path(relative_path)
-            lines = self._read_lines(resolved, relative_path, mark_read=False)
-            for index, line in enumerate(lines, start=1):
-                if not regex.search(line):
-                    continue
-                if context_lines:
-                    start = max(1, index - context_lines)
-                    end = min(len(lines), index + context_lines)
-                    blocks.append(f"{relative_path}:{index} match\n" + self._format_lines(lines, start, end))
-                else:
-                    blocks.append(f"{relative_path}:{index}: {line}")
-                if len(blocks) >= max_matches:
-                    return "\n\n".join(blocks) + f"\n[truncated: reached max_matches={max_matches}]"
-        if not blocks:
-            return "no matches"
-        return "\n\n".join(blocks)
-
-    def read_command(self, command: str) -> str:
-        """Run a restricted read-only shell-like command under the RightMemory root."""
-        command = command.strip()
-        if not command:
-            raise ValueError("command must not be empty")
-        self._reject_shell_syntax(command)
-        try:
-            args = shlex.split(command)
-        except ValueError as exc:
-            raise ValueError(f"invalid command syntax: {exc}") from exc
-        if not args:
-            raise ValueError("command must not be empty")
-
-        executable = args[0]
-        if executable == "cat":
-            return self._read_command_cat(args)
-        if executable == "sed":
-            return self._read_command_sed(args)
-        if executable == "rg":
-            return self._read_command_rg(args)
-        if executable == "git":
-            return self._read_command_git(args)
-        raise ValueError("unsupported read command; use cat, sed -n, rg, rg --files, git status --short, or git diff")
-
-    def outline_file(self, path: str, max_items: int = MAX_OUTLINE_ITEMS) -> str:
-        """Return Markdown headings with line numbers for one file under the RightMemory root."""
-        resolved = self._allowed_read_path(path)
-        lines = self._read_lines(resolved, path)
-        self._validate_positive("max_items", max_items)
-        max_items = min(max_items, MAX_OUTLINE_ITEMS)
-
-        items: list[str] = []
-        for line_number, line in enumerate(lines, start=1):
-            match = HEADING_RE.match(line)
-            if not match:
-                continue
-            depth = len(match.group(1))
-            items.append(f"{line_number}: {'  ' * (depth - 1)}{match.group(1)} {match.group(2)}")
-            if len(items) >= max_items:
-                return "\n".join(items) + f"\n[truncated: reached max_items={max_items}]"
-        if not items:
-            return "no headings"
-        return "\n".join(items)
-
-    def edit_source(self, path: str) -> tuple[str, str]:
-        """Resolve an owned file and check it still matches the agent's last read."""
-        relative_path = self._allowed_write_path(path)
-        resolved = self.memory_root / relative_path
-        if not resolved.is_file():
-            raise FileNotFoundError(f"file not found: {relative_path}")
-        text = self._read_text(resolved)
-        self._ensure_recent_read(resolved, relative_path, text)
-        return relative_path, text
-
-    def edit_file(self, path: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
-        """Replace exact text in a file under the RightMemory root."""
-        if not old_string:
-            raise ValueError("old_string must not be empty")
-        relative_path, text = self.edit_source(path)
-        resolved = self.memory_root / relative_path
-        needle, replacement, count, normalized_newlines = self._replacement_inputs(text, old_string, new_string)
-        if count == 0:
-            raise ValueError(self._missing_old_string_message(relative_path, text, old_string))
-        if old_string == new_string:
-            return f"no changes: old_string and new_string are identical in {relative_path}"
-        if count > 1 and not replace_all:
-            lines = ", ".join(str(line) for line in self._occurrence_line_numbers(text, needle))
-            raise ValueError(
-                f"old_string matched {count} times in {relative_path} at line(s) {lines}; "
-                "provide a larger unique old_string or set replace_all=true"
-            )
-
-        updated = text.replace(needle, replacement, -1 if replace_all else 1)
-        self._write_text(resolved, updated)
-        self._mark_read_text(resolved, updated)
-        occurrence_word = "occurrences" if (replace_all and count != 1) else "occurrence"
-        suffix = " after normalizing line endings" if normalized_newlines else ""
-        return f"edited {relative_path}: replaced {count if replace_all else 1} {occurrence_word}{suffix}"
-
     def create_file(self, path: str, content: str = "") -> str:
         """Create a new file under the RightMemory root."""
         relative_path = self._allowed_write_path(path)
@@ -455,8 +241,10 @@ class MemoryTools:
         if resolved.exists():
             raise ValueError(f"file already exists: {relative_path}")
         resolved.parent.mkdir(parents=True, exist_ok=True)
-        self._write_text(resolved, content)
-        self._mark_read_text(resolved, content)
+        data = content.encode("utf-8")
+        with resolved.open("xb") as handle:
+            handle.write(data)
+        self.record_version(resolved, data)
         return f"created {relative_path}"
 
     def delete_file(self, path: str) -> str:
@@ -706,8 +494,8 @@ class MemoryTools:
 
     def git_status(self) -> str:
         """Return short git status for the RightMemory root."""
-        if self._has_role_read_scope():
-            return self._run_git(["git", "status", "--short", "--", *self._role_read_patterns()])
+        if self.read_patterns():
+            return self._run_git(["git", "status", "--short", "--", *self.read_patterns()])
         return self._run_git(
             ["git", "status", "--short"]
         )
@@ -720,8 +508,8 @@ class MemoryTools:
             for path in paths:
                 resolved = self._allowed_read_path(path)
                 command.append(resolved.relative_to(self.memory_root).as_posix())
-        elif self._has_role_read_scope():
-            command.extend(["--", *self._role_read_patterns()])
+        elif self.read_patterns():
+            command.extend(["--", *self.read_patterns()])
         return self._run_git(command)
 
     def git_log(self, grep: str = r"^prune:", max_count: int = 20) -> str:
@@ -911,9 +699,6 @@ class MemoryTools:
             return "validation failed:\n" + "\n".join(f"- {error}" for error in errors)
         return f"validation passed: {len(manifest.items)} ids across {len(manifest.files)} RightMemory files"
 
-    def _memory_files(self) -> list[Path]:
-        return build_graph_manifest(self.memory_root).files
-
     def _require_shared_view_builder_tool(self) -> None:
         if self.role not in SHARED_VIEW_BUILDER_ROLES:
             raise ValueError("shared-view compiler tools are only available to the shared-view-builder role")
@@ -973,16 +758,12 @@ class MemoryTools:
             return ""
         return path.read_text(encoding="utf-8").strip()
 
-    def _read_lines(self, resolved: Path, original_path: str, mark_read: bool = True) -> list[str]:
-        if not resolved.is_file():
-            raise FileNotFoundError(f"file not found: {original_path}")
-        text = self._read_text(resolved)
-        if mark_read:
-            self._mark_read_text(resolved, text)
-        return text.splitlines()
+    def _format_lines(self, lines: list[str], start: int, end: int) -> str:
+        selected = lines[start - 1 : end]
+        return "\n".join(f"{line_number}: {line}" for line_number, line in enumerate(selected, start=start))
 
     def _read_numbered_source(self, path: Path, label: str) -> str:
-        lines = self._read_lines(path, label)
+        lines = self._read_text(path).splitlines()
         if not lines:
             return f"Source: {label}\n\n[empty source]"
         return f"Source: {label}\n\n{self._format_lines(lines, 1, len(lines))}"
@@ -993,206 +774,6 @@ class MemoryTools:
         if self.role == "retrieve" and path.suffix.lower() == ".md":
             return without_examples(text, keep_line_numbers=True)
         return text
-
-    def _write_text(self, path: Path, text: str) -> None:
-        with path.open("w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
-
-    def _grep_paths(self, path: str | None, glob_pattern: str) -> list[str]:
-        if path is None:
-            return self.list_files(glob_pattern)
-        resolved = self._resolve_path(path)
-        if resolved.is_file():
-            return [self._allowed_read_path(path).relative_to(self.memory_root).as_posix()]
-        if resolved.is_dir():
-            relative_base = resolved.relative_to(self.memory_root).as_posix()
-            self._check_allowed_read_search_dir(resolved, path)
-            if relative_base == ".":
-                return self.list_files(glob_pattern)
-            if self._is_runtime_shared_view_import_path(relative_base):
-                return self.glob("**/*", relative_base)
-            return self.glob(glob_pattern, relative_base)
-        raise FileNotFoundError(f"path not found: {path}")
-
-    def _reject_shell_syntax(self, command: str) -> None:
-        forbidden = ["|", ">", "<", ";", "&&", "||", "$(", "`", "\n"]
-        for token in forbidden:
-            if token in command:
-                raise ValueError("read_command does not support shell operators, pipes, redirects, or substitutions")
-
-    def _read_command_cat(self, args: list[str]) -> str:
-        if len(args) != 2:
-            raise ValueError("cat command must read exactly one file")
-        return self._read_raw_file(args[1])
-
-    def _read_command_sed(self, args: list[str]) -> str:
-        if len(args) != 4 or args[1] != "-n":
-            raise ValueError("supported sed form is: sed -n 'START,ENDp' path")
-        match = re.fullmatch(r"(\d+)(?:,(\d+))?p", args[2])
-        if match is None:
-            raise ValueError("supported sed range is 'START,ENDp' or 'LINEp'")
-        start = int(match.group(1))
-        end = int(match.group(2) or match.group(1))
-        if end < start:
-            raise ValueError("sed end line must be >= start line")
-        return self._read_raw_file(args[3], start, end)
-
-    def _read_command_rg(self, args: list[str]) -> str:
-        self._reject_runtime_shared_view_rg_globs(args)
-        args, explicit_path_count, expanded_path_count = self._expand_rg_path_globs(args)
-        if explicit_path_count and expanded_path_count == 0:
-            return "no matches"
-        path_indices = self._rg_path_token_indices(args)
-        if self._has_role_read_scope() and not path_indices:
-            readable_paths = self._existing_role_read_paths()
-            if not readable_paths:
-                return "no matches"
-            path_start = len(args)
-            args = [*args, *readable_paths]
-            path_indices = set(range(path_start, len(args)))
-        elif self._has_role_read_scope() and path_indices:
-            args, path_indices = self._expand_role_read_command_dirs(args, path_indices)
-            if not path_indices:
-                return "no matches"
-        self._validate_read_command_path_tokens(args, path_indices)
-        args = self._exclude_runtime_shared_view_rg_paths(args)
-        if "--files" not in args and "--with-filename" not in args and "--no-filename" not in args:
-            args = [args[0], "--with-filename", *args[1:]]
-        end_options = args.index("--") if "--" in args else len(args)
-        args = [*args[:end_options], "--path-separator=/", *args[end_options:]]
-        process = subprocess.run(
-            args,
-            cwd=self.memory_root,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if process.returncode not in {0, 1}:
-            detail = process.stderr.strip() or process.stdout.strip()
-            if process.returncode == 2 and "No files were searched" in detail:
-                return "no matches"
-            raise RuntimeError(f"rg command failed: {detail}")
-        output = process.stdout.strip()
-        output = self._filter_runtime_shared_view_rg_output(output)
-        return self._cap_command_output(output) if output else "no matches"
-
-    def _expand_rg_path_globs(self, args: list[str]) -> tuple[list[str], int, int]:
-        path_indices = self._rg_path_token_indices(args)
-        if not path_indices:
-            return args, 0, 0
-
-        expanded: list[str] = []
-        explicit_path_count = 0
-        expanded_path_count = 0
-        for index, token in enumerate(args):
-            if index not in path_indices:
-                expanded.append(token)
-                continue
-            explicit_path_count += 1
-            if not self._has_glob_meta(token):
-                expanded.append(token)
-                expanded_path_count += 1
-                continue
-            matches = self._expand_glob_path_token(token)
-            expanded.extend(matches)
-            expanded_path_count += len(matches)
-        return expanded, explicit_path_count, expanded_path_count
-
-    def _rg_path_token_indices(self, args: list[str]) -> set[int]:
-        option_takes_value = {"-g", "--glob", "--iglob", "--type", "-t", "-e", "--regexp", "-f", "--file"}
-        pattern_options = {"-e", "--regexp", "-f", "--file"}
-        path_indices: set[int] = set()
-        has_pattern = "--files" in args
-        skip_next = False
-        end_options = False
-
-        for index, token in enumerate(args[1:], start=1):
-            if skip_next:
-                skip_next = False
-                continue
-            if not end_options and token == "--":
-                end_options = True
-                continue
-            if not end_options and token in option_takes_value:
-                if token in pattern_options:
-                    has_pattern = True
-                skip_next = True
-                continue
-            if not end_options and self._rg_option_has_attached_value(token):
-                if token.startswith(("-e", "--regexp=", "-f", "--file=")):
-                    has_pattern = True
-                continue
-            if not end_options and token.startswith("-"):
-                continue
-
-            if has_pattern:
-                path_indices.add(index)
-            else:
-                has_pattern = True
-        return path_indices
-
-    def _rg_option_has_attached_value(self, token: str) -> bool:
-        return (
-            token.startswith("--glob=")
-            or token.startswith("--iglob=")
-            or token.startswith("--type=")
-            or token.startswith("--regexp=")
-            or token.startswith("--file=")
-            or (len(token) > 2 and token[:2] in {"-g", "-t", "-e", "-f"})
-        )
-
-    def _has_glob_meta(self, token: str) -> bool:
-        return any(char in token for char in "*?[")
-
-    def _expand_glob_path_token(self, token: str) -> list[str]:
-        pattern = self._normalize_glob_pattern(token)
-        matches = [
-            path.relative_to(self.memory_root).as_posix()
-            for path in self.memory_root.glob(pattern)
-            if (path.is_file() or path.is_dir())
-            and self._is_under_root(path)
-            and self._is_allowed_read_command_candidate(path)
-        ]
-        matches.sort()
-        if len(matches) > MAX_LIST_FILES:
-            raise ValueError(f"pattern matched more than {MAX_LIST_FILES} paths; use a narrower pattern")
-        return matches
-
-    def _read_command_git(self, args: list[str]) -> str:
-        if args == ["git", "status", "--short"]:
-            return self.git_status()
-        if args == ["git", "diff"]:
-            return self.git_diff()
-        if len(args) >= 2 and args[1] == "diff":
-            self._validate_git_diff_command(args)
-            return self._run_git(args)
-        raise ValueError("supported git read commands are: git status --short, git diff")
-
-    def _read_raw_file(self, path: str, start_line: int | None = None, end_line: int | None = None) -> str:
-        resolved = self._allowed_read_path(path)
-        relative_path = resolved.relative_to(self.memory_root).as_posix()
-        if not resolved.is_file():
-            raise FileNotFoundError(f"file not found: {relative_path}")
-        text = self._read_text(resolved)
-        self._mark_read_text(resolved, text)
-        if start_line is None:
-            return self._cap_command_output(text)
-        self._validate_positive("start_line", start_line)
-        self._validate_positive("end_line", end_line or start_line)
-        lines = text.splitlines(keepends=True)
-        selected = "".join(lines[start_line - 1 : end_line])
-        return self._cap_command_output(selected)
-
-    def _cap_command_output(self, output: str) -> str:
-        output = output.replace("\r\n", "\n").replace("\r", "\n")
-        if len(output) <= COMMAND_OUTPUT_CHAR_LIMIT:
-            return output
-        return (
-            output[:COMMAND_OUTPUT_CHAR_LIMIT]
-            + f"\n[truncated: output exceeded {COMMAND_OUTPUT_CHAR_LIMIT} characters]"
-        )
 
     def _validate_memory_reference_id(self, value: str) -> str:
         clean = value.strip()
@@ -1254,195 +835,21 @@ class MemoryTools:
     def _is_safe_read_file(self, path: Path) -> bool:
         return path.is_file() and self._is_under_root(path)
 
-    def _validate_read_command_path_tokens(self, args: list[str], path_indices: set[int]) -> None:
-        for index in path_indices:
-            token = args[index]
-            if token.startswith("~"):
-                raise ValueError("read command paths must stay under the RightMemory root")
-            raw = Path(token)
-            if raw.is_absolute() or ".." in raw.parts:
-                resolved = self._resolve_path(token)
-                if not self._is_under_root(resolved):
-                    raise ValueError("read command paths must stay under the RightMemory root")
-            resolved = self._resolve_path(token)
-            relative_path = resolved.relative_to(self.memory_root).as_posix()
-            if self._is_runtime_shared_view_path(relative_path):
-                raise ValueError("runtime shared-view packages are only readable through read_mf")
-            if self._has_role_read_scope():
-                self._check_allowed_read_command_path(token)
+    def record_version(self, path: Path, data: bytes) -> None:
+        self._read_signatures[path] = sha256(data).digest(), b"\r\n" in data
 
-    def _reject_runtime_shared_view_rg_globs(self, args: list[str]) -> None:
-        glob_options = {"-g", "--glob", "--iglob"}
-        skip_next = False
-        for index, token in enumerate(args[1:], start=1):
-            if skip_next:
-                skip_next = False
-                continue
-            if token in glob_options:
-                if index + 1 < len(args):
-                    self._reject_runtime_shared_view_glob(args[index + 1])
-                    skip_next = True
-                continue
-            for prefix in ("--glob=", "--iglob="):
-                if token.startswith(prefix):
-                    self._reject_runtime_shared_view_glob(token.split("=", 1)[1])
-                    break
-            else:
-                if len(token) > 2 and token[:2] == "-g":
-                    self._reject_runtime_shared_view_glob(token[2:])
+    def edit_target(self, path: str) -> tuple[str, bool]:
+        relative = self._allowed_write_path(path)
+        version = self._read_signatures.get(self.memory_root / relative)
+        if version is None:
+            raise ValueError(f"read {relative} before editing it")
+        return relative, version[1]
 
-    def _reject_runtime_shared_view_glob(self, pattern: str) -> None:
-        normalized = pattern[1:] if pattern.startswith("!") else pattern
-        if normalized.startswith(RUNTIME_SHARED_VIEW_PATH_PREFIX) or f"/{RUNTIME_SHARED_VIEW_PATH_PREFIX}" in normalized:
-            raise ValueError("runtime shared-view packages are only readable through read_mf")
-
-    def _exclude_runtime_shared_view_rg_paths(self, args: list[str]) -> list[str]:
-        insert_at = args.index("--") if "--" in args else len(args)
-        return [
-            *args[:insert_at],
-            "--glob",
-            f"!{RUNTIME_SHARED_VIEW_PATH_PREFIX}**",
-            *args[insert_at:],
-        ]
-
-    def _filter_runtime_shared_view_rg_output(self, output: str) -> str:
-        if not output:
-            return output
-        kept = [
-            line
-            for line in output.splitlines()
-            if not line.startswith(RUNTIME_SHARED_VIEW_PATH_PREFIX)
-        ]
-        return "\n".join(kept)
-
-    def _expand_role_read_command_dirs(self, args: list[str], path_indices: set[int]) -> tuple[list[str], set[int]]:
-        expanded: list[str] = []
-        expanded_path_indices: set[int] = set()
-        for index, token in enumerate(args):
-            if index not in path_indices:
-                expanded.append(token)
-                continue
-            resolved = self._resolve_path(token)
-            if not resolved.is_dir():
-                expanded_path_indices.add(len(expanded))
-                expanded.append(token)
-                continue
-            relative_path = resolved.relative_to(self.memory_root).as_posix()
-            self._check_allowed_read_search_dir(resolved, token)
-            for relative_path in self._existing_role_read_paths_under(resolved):
-                expanded_path_indices.add(len(expanded))
-                expanded.append(relative_path)
-        return expanded, expanded_path_indices
-
-    def _validate_git_diff_command(self, args: list[str]) -> None:
-        if len(args) == 2:
-            return
-        if len(args) < 4 or args[2] != "--":
-            raise ValueError("supported git diff form is: git diff or git diff -- <paths>")
-        separator = 2
-        for path in args[separator + 1 :]:
-            self._allowed_read_path(path)
-
-    def _format_lines(self, lines: list[str], start: int, end: int) -> str:
-        selected = lines[start - 1 : end]
-        return "\n".join(f"{line_number}: {line}" for line_number, line in enumerate(selected, start=start))
-
-    def _validate_positive(self, name: str, value: int) -> None:
-        if value < 1:
-            raise ValueError(f"{name} must be >= 1")
-
-    def _replacement_inputs(self, text: str, old_string: str, new_string: str) -> tuple[str, str, int, bool]:
-        count = text.count(old_string)
-        if count:
-            return old_string, new_string, count, False
-
-        newline_old, newline_new = self.line_ending_variant(text, old_string, new_string)
-        if newline_old == old_string:
-            return old_string, new_string, 0, False
-        return newline_old, newline_new, text.count(newline_old), True
-
-    def line_ending_variant(self, text: str, old_string: str, new_string: str) -> tuple[str, str]:
-        normalize = self._to_crlf if "\r\n" in text else self._to_lf
-        old = old_string if old_string in text else normalize(old_string)
-        return old, normalize(new_string)
-
-    def _to_crlf(self, value: str) -> str:
-        return self._to_lf(value).replace("\n", "\r\n")
-
-    def _to_lf(self, value: str) -> str:
-        return value.replace("\r\n", "\n").replace("\r", "\n")
-
-    def _ensure_recent_read(self, resolved: Path, relative_path: str, text: str) -> None:
-        signature = self._read_signatures.get(resolved)
-        if signature is None:
-            raise ValueError(f"read {relative_path} before editing it")
-        if signature != self._text_signature(text):
-            raise ValueError(f"{relative_path} changed since the last read; read it again before editing")
-
-    def _mark_read_text(self, resolved: Path, text: str) -> None:
-        self._read_signatures[resolved] = self._text_signature(text)
-
-    def remember_file(self, path: str) -> None:
-        """Record a successful external file read or edit for the next edit."""
-        resolved = self._allowed_read_path(path)
-        if self._is_allowed_write_path(resolved.relative_to(self.memory_root).as_posix()):
-            self._read_signatures[resolved] = sha256(resolved.read_bytes()).hexdigest()
-
-    def _text_signature(self, text: str) -> str:
-        return sha256(text.encode("utf-8")).hexdigest()
-
-    def _missing_old_string_message(self, relative_path: str, text: str, old_string: str) -> str:
-        matches = self._closest_matches(text, old_string)
-        if not matches:
-            return f"old_string not found in {relative_path}; file is empty"
-        details = "\n".join(
-            f"- line {line_number}, similarity {score:.2f}: {self._preview(candidate)}"
-            for line_number, score, candidate in matches
-        )
-        return f"old_string not found in {relative_path}; closest inspected text:\n{details}"
-
-    def _closest_matches(self, text: str, old_string: str) -> list[tuple[int, float, str]]:
-        lines = text.splitlines()
-        if not lines:
-            return []
-        target_line_count = max(1, min(MAX_EDIT_MATCH_LINES, len(old_string.splitlines()) or 1))
-        window_sizes = sorted(
-            {
-                max(1, target_line_count - 1),
-                target_line_count,
-                min(len(lines), target_line_count + 1),
-            }
-        )
-        ranked: list[tuple[int, float, str]] = []
-        seen: set[str] = set()
-        for window_size in window_sizes:
-            for start in range(0, len(lines) - window_size + 1):
-                candidate = "\n".join(lines[start : start + window_size])
-                if candidate in seen:
-                    continue
-                seen.add(candidate)
-                score = SequenceMatcher(None, old_string, candidate).ratio()
-                ranked.append((start + 1, score, candidate))
-        ranked.sort(key=lambda item: item[1], reverse=True)
-        return ranked[:MAX_CLOSE_MATCHES]
-
-    def _preview(self, value: str) -> str:
-        preview = value.replace("\n", "\\n")
-        if len(preview) > MAX_MATCH_PREVIEW_CHARS:
-            return preview[: MAX_MATCH_PREVIEW_CHARS - 3] + "..."
-        return preview
-
-    def _occurrence_line_numbers(self, text: str, needle: str, limit: int = 5) -> list[int]:
-        line_numbers: list[int] = []
-        offset = 0
-        step = max(1, len(needle))
-        while len(line_numbers) < limit:
-            index = text.find(needle, offset)
-            if index == -1:
-                break
-            line_numbers.append(text.count("\n", 0, index) + 1)
-            offset = index + step
-        return line_numbers
+    def check_version(self, path: Path, data: bytes) -> None:
+        version = self._read_signatures.get(path)
+        if version is None or version[0] != sha256(data).digest():
+            relative = path.relative_to(self.memory_root)
+            raise ValueError(f"{relative} changed since the last read; read it again before editing")
 
     def _allowed_commit_path(self, path: str) -> str:
         resolved = self._resolve_path(path)
@@ -1503,9 +910,6 @@ class MemoryTools:
             return False
         return self._is_active_memory_path(relative_path)
 
-    def _is_learning_candidate_path(self, relative_path: str) -> bool:
-        return relative_path.startswith("learning/candidates/") and is_learning_path(relative_path)
-
     def _allowed_write_path(self, path: str) -> str:
         resolved = self._resolve_path(path)
         relative_path = resolved.relative_to(self.memory_root).as_posix()
@@ -1525,109 +929,38 @@ class MemoryTools:
     def _allowed_read_path(self, path: str) -> Path:
         resolved = self._resolve_path(path)
         relative_path = resolved.relative_to(self.memory_root).as_posix()
-        if self._is_allowed_read_relative_file(relative_path):
-            return resolved
-        if self._is_runtime_shared_view_path(relative_path):
+        if relative_path.casefold().startswith(RUNTIME_SHARED_VIEW_PATH_PREFIX):
             raise ValueError("runtime shared-view packages are only readable through read_mf")
-        raise ValueError(f"can only read {self._read_policy_label()}: {relative_path}")
-
-    def _has_role_read_scope(self) -> bool:
-        return self.role in INSIGHT_ROLES | RETRIEVE_ROLES | CURATOR_READ_ROLES
-
-    def _read_policy_label(self) -> str:
-        if self.role == "retrieve" or self.role in CURATOR_READ_ROLES:
-            return "RightMemory context and independent learning sources"
-        return "MEMORY.md, MEMORY_*.md, or insight_logs/*.md"
-
-    def _is_allowed_read_file(self, path: Path) -> bool:
-        relative_path = path.relative_to(self.memory_root).as_posix()
-        if relative_path == CORRECTIONS_PATH and self.role not in CORRECTIONS_READ_ROLES:
-            return False
-        if self._is_runtime_shared_view_path(relative_path):
-            return False
-        if not self._has_role_read_scope():
-            return True
-        return self._is_allowed_read_relative_file(relative_path)
+        if not self._is_allowed_read_relative_file(relative_path):
+            raise ValueError(f"file outside this role's document scope: {relative_path}")
+        return resolved
 
     def _is_allowed_read_relative_file(self, relative_path: str) -> bool:
-        if relative_path == CORRECTIONS_PATH and self.role not in CORRECTIONS_READ_ROLES:
+        if relative_path.partition("/")[0].casefold() in _INTERNAL_PATHS:
             return False
-        if self._is_runtime_shared_view_path(relative_path):
-            return False
-        if not self._has_role_read_scope():
-            return True
-        if self.role == "retrieve" or self.role in CURATOR_READ_ROLES:
-            return self._is_active_rightmemory_path(relative_path) or (
-                is_learning_path(relative_path)
-                and (not is_learning_state_path(relative_path) or self._is_learning_candidate_path(relative_path))
-            ) or (relative_path == CORRECTIONS_PATH and self.role in CORRECTIONS_READ_ROLES)
-        return self._is_active_memory_path(relative_path) or self._is_insight_log_path(relative_path)
-
-    def _check_allowed_read_search_dir(self, path: Path, original_path: str) -> None:
-        relative_path = path.relative_to(self.memory_root).as_posix()
-        if self._is_runtime_shared_view_import_path(relative_path):
-            raise ValueError("runtime shared-view packages are only readable through read_mf")
-        if self._is_runtime_shared_view_path(relative_path):
-            raise ValueError("runtime shared-view packages are only readable through read_mf")
-        if not self._has_role_read_scope():
-            return
-        if relative_path in {".", "insight_logs"}:
-            return
-        if self.role in LEARNING_READ_ROLES and (
-            relative_path == "learning" or relative_path.startswith("learning/")
-        ):
-            return
-        raise ValueError(f"can only search {self._read_policy_label()}: {relative_path or original_path}")
-
-    def _is_allowed_read_command_candidate(self, path: Path) -> bool:
-        relative_path = path.relative_to(self.memory_root).as_posix()
-        if not self._has_role_read_scope():
-            return True
-        if path.is_dir():
-            return relative_path == "insight_logs" or (
-                self.role in LEARNING_READ_ROLES
-                and (relative_path == "learning" or relative_path.startswith("learning/"))
-            )
-        return self._is_allowed_read_relative_file(relative_path)
-
-    def _check_allowed_read_command_path(self, path: str) -> None:
-        resolved = self._resolve_path(path)
-        relative_path = resolved.relative_to(self.memory_root).as_posix()
-        if resolved.is_dir():
-            self._check_allowed_read_search_dir(resolved, path)
-            return
-        if self._is_allowed_read_relative_file(relative_path):
-            return
-        raise ValueError(f"can only read {self._read_policy_label()}: {relative_path}")
-
-    def _existing_role_read_paths(self) -> list[str]:
-        paths = [
-            path.relative_to(self.memory_root).as_posix()
-            for pattern in self._role_read_patterns()
-            for path in self.memory_root.glob(pattern)
-            if path.is_file() and self._is_under_root(path) and self._is_allowed_read_file(path)
-        ]
-        return sorted(set(paths))
-
-    def _role_read_patterns(self) -> tuple[str, ...]:
-        if self.role in CURATOR_READ_ROLES:
-            return (*RETRIEVE_READ_PATHS, CORRECTIONS_PATH)
-        return RETRIEVE_READ_PATHS if self.role == "retrieve" else INSIGHT_READ_PATHS
-
-    def _existing_role_read_paths_under(self, directory: Path) -> list[str]:
-        directory = directory.resolve(strict=False)
-        return [
-            relative_path
-            for relative_path in self._existing_role_read_paths()
-            if self._path_is_self_or_under(self.memory_root / relative_path, directory)
-        ]
-
-    def _path_is_self_or_under(self, path: Path, directory: Path) -> bool:
-        try:
-            path.resolve(strict=False).relative_to(directory)
-        except ValueError:
-            return False
+        if relative_path.casefold() == CORRECTIONS_PATH:
+            return self.role in CORRECTIONS_READ_ROLES
+        if self.role in CURATOR_READ_ROLES or self.role == "retrieve":
+            return self._is_active_pursuit_path(relative_path) or curation_owner(relative_path) is not None
+        if self.role in INSIGHT_ROLES:
+            return self._is_active_memory_path(relative_path) or self._is_insight_log_path(relative_path)
         return True
+
+    def read_patterns(self) -> tuple[str, ...]:
+        if self.role in CURATOR_READ_ROLES:
+            return CURATION_READ_PATHS
+        if self.role in INSIGHT_ROLES:
+            return INSIGHT_READ_PATHS
+        return ()
+
+    def denied_patterns(self) -> tuple[str, ...]:
+        denied = list(_INTERNAL_PATHS)
+        if self.role not in CORRECTIONS_READ_ROLES:
+            denied.append(CORRECTIONS_PATH)
+        # Harness wildcards also match slashes. These files live in one directory.
+        if self.read_patterns():
+            denied.extend(("MEMORY_*/*", "PURSUIT_*/*", "insight_logs/*/*"))
+        return tuple(denied)
 
     def _is_active_memory_path(self, relative_path: str) -> bool:
         return relative_path == "MEMORY.md" or bool(MEMORY_DETAIL_FILE_RE.fullmatch(relative_path))
@@ -1643,16 +976,6 @@ class MemoryTools:
 
     def _is_shared_view_definition_path(self, relative_path: str) -> bool:
         return bool(SHARED_VIEW_DEFINITION_FILE_RE.fullmatch(relative_path))
-
-    def _is_runtime_shared_view_path(self, relative_path: str) -> bool:
-        return relative_path.startswith(RUNTIME_SHARED_VIEW_PATH_PREFIX)
-
-    def _is_runtime_shared_view_import_path(self, relative_path: str) -> bool:
-        return relative_path.startswith(RUNTIME_SHARED_VIEW_IMPORTS_PATH_PREFIX)
-
-    def _is_memory_skill_file(self, path: Path) -> bool:
-        relative_path = path.relative_to(self.memory_root).as_posix()
-        return bool(MEMORY_SKILL_FILE_RE.fullmatch(relative_path))
 
     def _validate_git_revision(self, revision: str) -> str:
         revision = revision.strip()
@@ -1710,16 +1033,6 @@ class MemoryTools:
         if "\x00" in body:
             raise ValueError("commit body must not contain NUL bytes")
         return body
-
-    def _normalize_glob_pattern(self, pattern: str) -> str:
-        raw_path = Path(pattern)
-        if raw_path.is_absolute():
-            if not self._is_under_root(raw_path):
-                raise ValueError(f"glob pattern escapes RightMemory root: {pattern}")
-            return raw_path.resolve(strict=False).relative_to(self.memory_root).as_posix()
-        if ".." in raw_path.parts:
-            raise ValueError("glob pattern must not contain '..'")
-        return pattern
 
     def _resolve_path(self, path: str) -> Path:
         raw_path = Path(path)

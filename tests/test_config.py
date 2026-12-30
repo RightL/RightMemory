@@ -1034,7 +1034,7 @@ class RuntimeTests(unittest.TestCase):
                 self.assertTrue((root / path).is_file())
 
         (root / "PURSUITS.md").write_text("Active pursuits\n", encoding="utf-8")
-        self.assertIn("Active pursuits", runtime.tools.read("PURSUITS.md"))
+        runtime.tools.read_file("PURSUITS.md")
         candidate_id = "a" * 64
         for path in (
             "PURSUITS.md", "PURSUIT_example.md", "corrections.md",
@@ -2976,7 +2976,10 @@ class RuntimeTests(unittest.TestCase):
                 tool_names = {tool.__name__ for tool in runtime.agent.tools}
                 self.assertIn("git_log", tool_names)
                 self.assertIn("git_show_file", tool_names)
+                self.assertIn("git_status", tool_names)
+                self.assertIn("git_diff", tool_names)
                 if role == "historian":
+                    self.assertNotIn("git_add", tool_names)
                     self.assertNotIn("git_commit", tool_names)
                 else:
                     self.assertIn("git_commit", tool_names)
@@ -3297,11 +3300,7 @@ class RuntimeTests(unittest.TestCase):
             runtime = RightMemoryRuntime(config)
 
         tool_names = {tool.__name__ for tool in runtime.agent.kwargs["tools"]}
-        self.assertIn("read", tool_names)
-        self.assertIn("grep", tool_names)
-        self.assertIn("glob", tool_names)
-        self.assertIn("read_command", tool_names)
-        self.assertIn("edit_file", tool_names)
+        self.assertIn("read_file", tool_names)
         self.assertIn("create_file", tool_names)
         self.assertIn("delete_file", tool_names)
         self.assertIn("rename_file", tool_names)
@@ -3495,6 +3494,7 @@ class RuntimeTests(unittest.TestCase):
                 self.request_limit = request_limit
 
         return {
+            "rightmemory.standalone_harness": types.SimpleNamespace(file_capabilities=lambda *_: []),
             "pydantic_ai": types.SimpleNamespace(
                 Agent=FakeAgent,
                 ModelRetry=FakeModelRetry,

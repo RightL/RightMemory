@@ -218,15 +218,17 @@ def _sync_guidance(role: str) -> str:
     return ""
 
 
+_FILE_GUIDANCE = (
+    "- Use `list_files`, `grep` and `read_file` to inspect files. Read an existing file before editing it. "
+    "For a long page continue at the returned offset and column.\n"
+    "- Use `edit_file` with a unique old_text and its new_text. For several changes to one file, pass "
+    "`replacements` in order. If any match fails, the file stays unchanged.\n"
+    "- Use `create_file`, `rename_file` and `delete_file` for file creation, moves and removal."
+)
+
+
 def _curation_tools(role: str, mode: str | None) -> str:
-    lines = [
-        "- Use `list_files`, `grep` and `read_file` to inspect related documents across domains. "
-        "Use `read_file` on an existing file before editing it.",
-        "- Use `edit_file` with unique old_text and new_text pairs. Batch changes to one file in "
-        "`replacements` in the order to apply them. If any match fails the entire file stays unchanged.",
-        "- Use `create_file` for a new file and its parent directories, `rename_file` to move it, "
-        "and `delete_file` to remove it.",
-    ]
+    lines = [_FILE_GUIDANCE]
     if mode == "maintain":
         lines.append(
             "- After changes, check the updated retained-token count. Use `count_curation_tokens` "
@@ -235,7 +237,8 @@ def _curation_tools(role: str, mode: str | None) -> str:
     if role == CURATION_PARENT_ROLE:
         lines.append(
             "- Run each selected domain through `run_curator`. Wait for all of them before reviewing "
-            "`git_status` and `git_diff`. Correct the combined result within the selected domains, "
+            "`git_status` and `git_diff`. Read new untracked files directly because the diff omits them. "
+            "Correct the combined result within the selected domains, "
             "run `validate_memory`, then use `git_add` and `git_commit` for approved changes."
         )
     else:
@@ -257,19 +260,18 @@ def _tool_guidance(role: str, curation_mode: str | None) -> str:
         )
     if role == "historian":
         return (
-            "- Use the provided read-only tools for `read`, `grep`, `glob`, restricted `read_command`, outline, "
-            "validation, `git_log`, and `git_show_file`.\n"
+            "- Inspect files with `list_files`, `grep` and `read_file`. Use `validate_memory` to check the graph.\n"
             "- Use `git_log` to inspect `prune:` commit ledgers and `git_show_file` to recover memory snapshots."
         )
     if role == "insight":
         return (
-            "- Use the provided tools for memory-root reads, Insight log creation or refinement, git inspection, and committing Insight logs.\n"
+            _FILE_GUIDANCE + "\n"
             "- Commit tools are scoped to `insight_logs/*.md`; keep active memory and unrelated files out of Insight commits.\n"
             "- Do not run memory validation; Insight does not edit the memory graph."
         )
     if role == "shared-view-builder":
         return (
-            "- Use read/search tools to inspect provider memory and shared-view source files.\n"
+            _FILE_GUIDANCE + "\n"
             "- For file views, call exactly one of `create_extractive_file_view` or "
             "`create_generative_file_view` instead of hand-writing `recipe.toml`. If it returns "
             "`failed: ...`, correct the selected ids or arguments and call it again.\n"
@@ -281,16 +283,8 @@ def _tool_guidance(role: str, curation_mode: str | None) -> str:
             "or reading existing artifacts."
         )
     guidance = (
-        "- Use the provided tools for `read`, `grep`, `glob`, restricted `read_command`, outline, exact file "
-        "edits, file creation, file deletion, file renames, git inspection, and validation.\n"
-        "- Use `validate_memory` to run a graph and schema sanity pass before finishing memory edits.\n"
-        "- `read_command` accepts common read-only shell forms such as `cat path`, `sed -n 'X,Yp' path`, "
-        "`rg pattern`, `rg --files`, `git status --short`, and `git diff`. It does not run a general shell.\n"
-        "- For edits to existing file content, use `edit_file(path, old_string, new_string, replace_all=false)`. "
-        "Read the target file first with `read`, `cat`, or `sed -n`, copy `old_string` from the current file text, "
-        "and make it large enough to identify the intended occurrence.\n"
-        "- Use `create_file`, `delete_file`, and `rename_file` for file lifecycle changes instead of encoding "
-        "those operations as textual replacements.\n"
+        _FILE_GUIDANCE + "\n"
+        "- Use `validate_memory` to check the graph and schema before finishing memory edits.\n"
         "- Choose the edit shape that makes memory clearer; create, move, split, merge, or rewrite structure "
         "when that improves the tree or graph."
     )

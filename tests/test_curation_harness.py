@@ -12,7 +12,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.usage import RequestUsage
 
-from rightmemory.config import CURATION_PARENT_ROLE, RuntimeConfig
+from rightmemory.config import CURATION_PARENT_ROLE, RUNTIME_ROLES, RuntimeConfig
 from rightmemory.curation_budget import domain_budget
 from rightmemory.learning import DOMAIN_ROLES
 from rightmemory.runtime import RightMemoryRuntime
@@ -42,7 +42,9 @@ class CurationHarnessTests(unittest.TestCase):
 
         config = RuntimeConfig(role=role, memory_root=self.root, model_id="fixture")
         with patch("rightmemory.runtime.build_model", return_value=FunctionModel(respond)):
-            runtime = RightMemoryRuntime(config, curation_mode=mode, curation_task_id="task", curation_scope=scope)
+            runtime = RightMemoryRuntime(
+                config, curation_mode=mode, curation_task_id="task" if mode else None, curation_scope=scope,
+            )
         self.addCleanup(runtime.cleanup)
         runtime.agent.run_sync("Review", usage_limits=runtime._usage_limits())
 
@@ -60,6 +62,36 @@ class CurationHarnessTests(unittest.TestCase):
                     if role == CURATION_PARENT_ROLE:
                         expected |= parent
                     self.assertEqual(self.available, expected)
+
+    def test_non_task_roles_share_file_tools_with_read_only_history(self):
+        reads = {"list_files", "grep", "read_file"}
+        writes = {"edit_file", "create_file", "rename_file", "delete_file"}
+        for role in sorted(RUNTIME_ROLES - {"retrieve"}):
+            with self.subTest(role=role):
+                self.run_task(role, [], mode=None)
+                self.assertEqual(self.available & (reads | writes), reads if role == "historian" else reads | writes)
+                self.assertFalse(self.available & {"read_command", "outline_file", "glob", "read"})
+                self.assertEqual("create_or_update_share_relationship" in self.available, role == "shared-view-builder")
+
+    def test_external_change_between_io_and_version_registration_is_not_treated_as_read(self):
+        path = self.root / "MEMORY.md"
+        record = MemoryTools.record_version
+        for after in (b"Oak", b"Pine"):
+            with self.subTest(after=after):
+                path.write_bytes(b"Oak")
+
+                def change(tools, target, data):
+                    if data == after:
+                        path.write_bytes(after + b"\nElm")
+                    record(tools, target, data)
+
+                with patch.object(MemoryTools, "record_version", change):
+                    self.run_task("pruner", [
+                        [call("read_file", path=path.name)],
+                        [call("edit_file", path=path.name, old_text="Oak", new_text="Pine")],
+                        [call("edit_file", path=path.name, old_text="Pine", new_text="Fir")],
+                    ], mode=None)
+                self.assertEqual(path.read_bytes(), after + b"\nElm")
 
     def test_batch_requires_current_read_and_preserves_crlf_without_partial_edits(self):
         name = "MEMORY_Birds.md"
@@ -115,7 +147,14 @@ class CurationHarnessTests(unittest.TestCase):
         source = self.root / "learning/guidance/field.md"
         source.parent.mkdir(parents=True)
         source.write_text("Birds in spring\n" * 8000, encoding="utf-8")
-        config = RuntimeConfig(role="update", memory_root=self.root, model_id="fixture")
+        template = {"reasoning_effort": "xhigh"}
+        config = RuntimeConfig(
+            role="update", memory_root=self.root, model_id="fixture",
+            model_kwargs={
+                "timeout": 80, "parallel_tool_calls": False,
+                "extra_body": {"chat_template_kwargs": template, "response_format": {"type": "json_object"}},
+            },
+        )
 
         # Known windows on either side of the 256K default take precedence.
         for window, tokens_per_page, expected in [
@@ -123,12 +162,13 @@ class CurationHarnessTests(unittest.TestCase):
             (None, 22_500, 1), (524_288, 22_500, 0),
         ]:
             with self.subTest(window=window, tokens_per_page=tokens_per_page):
-                pages = summaries = 0
+                pages = 0
+                summaries = []
 
                 def respond(_messages, info):
-                    nonlocal pages, summaries
+                    nonlocal pages
                     if not info.function_tools:
-                        summaries += 1
+                        summaries.append(info.model_settings)
                         return ModelResponse(parts=[TextPart("Seasonal observations reviewed.")])
                     if pages == 10:
                         return ModelResponse(parts=[TextPart("Done")])
@@ -140,8 +180,12 @@ class CurationHarnessTests(unittest.TestCase):
                 with patch("rightmemory.runtime.build_model", return_value=model):
                     runtime = RightMemoryRuntime(config, curation_mode="update", curation_task_id="task")
                 self.addCleanup(runtime.cleanup)
-                runtime.agent.run_sync("Review", usage_limits=runtime._usage_limits())
-                self.assertEqual((pages, summaries), (10, expected))
+                runtime.agent.run_sync("Review", model_settings=runtime._model_settings(), usage_limits=runtime._usage_limits())
+                self.assertEqual((pages, len(summaries)), (10, expected))
+                for settings in summaries:
+                    self.assertEqual(settings["timeout"], 80)
+                    self.assertEqual(settings["extra_body"], {"chat_template_kwargs": template})
+                    self.assertNotIn("parallel_tool_calls", settings)
 
     def test_overflow_after_document_reads_resumes_without_replaying_writes(self):
         names = [f"MEMORY_Bird{i}.md" for i in range(5)]
@@ -169,6 +213,21 @@ class CurationHarnessTests(unittest.TestCase):
             ])
         self.assertEqual(created, [draft])
         self.assertEqual((self.root / draft).read_text(encoding="utf-8"), "Reviewed")
+
+    def test_unexpected_overflow_can_clear_old_evidence_reads(self):
+        source = self.root / "learning/guidance/survey.md"
+        source.parent.mkdir(parents=True)
+        source.write_text("Sample\n" * 10_000, encoding="utf-8")
+
+        def overflow():
+            raise ModelContextWindowExceededError("fixture", "context length exceeded")
+
+        self.run_task("update", [
+            [call("read_learning", source_id="L#guidance/survey.md", offset=n * 12_000) for n in range(5)],
+            overflow,
+            [call("create_file", path="MEMORY.md", content="Survey")],
+        ])
+        self.assertTrue((self.root / "MEMORY.md").is_file())
 
     def test_maintenance_recounts_once_per_changed_domain_and_round(self):
         first = "learning/skills/trees/SKILL.md"

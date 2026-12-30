@@ -712,16 +712,25 @@ by default. The current assistant leads the task and delegates to native
 agents. If you explicitly ask to use the models in `rightmemory.toml`, the
 skill uses `curate run` instead.
 
-In standalone Update and Maintenance, curators use Pydantic AI Harness to
-list, search and read documents across domains. Each curator can edit only
-its own files. A batch of replacements in one file succeeds together or
-leaves the file unchanged. The parent reviews the combined changes, can
-correct files in the selected domains, and owns validation and Git writes.
+Standalone roles that work with files share the same tools. Pydantic AI
+Harness lists files, searches them and applies exact replacements. RightMemory
+pages the source text by line and column, so even a long single line can be
+read in full. An edit requires a current read of the file. A batch of
+replacements succeeds together or leaves the file unchanged. Historian has
+read-only access. General file tools exclude `rightmemory.toml`, `.git` and
+`.runtime`. Retrieve keeps its dedicated tools for reading by source ID.
+
+In standalone Update and Maintenance, curators can inspect related documents
+across domains. Each curator edits only its own files. The parent reviews
+the combined changes, can correct files in the selected domains, and owns
+validation and Git writes.
 
 Standalone Update and Maintenance automatically compact long runs.
 When the next request would use over $85\%$ of the model's context window,
-the same model summarizes earlier work and keeps recent messages intact.
-If the window size is unknown, RightMemory assumes 262,144 tokens. Summary
+the same model summarizes earlier work using the role's reasoning settings
+and keeps recent messages intact. If the window size is unknown, RightMemory
+assumes 262,144 tokens. If a provider reports an earlier overflow, Harness
+first tries to free space by clearing older read and search results. Summary
 requests count toward the agent's request budget. Compaction changes only
 what the model sees in subsequent requests, leaving stored files untouched.
 

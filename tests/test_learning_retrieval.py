@@ -148,10 +148,9 @@ class LearningRetrievalTests(IsolatedWriteTestBase):
         receipt = record_learning_processed(self.root, "guidance", [candidate.candidate_id])[0]
         tools = MemoryTools(self.root, role="retrieve")
         source = f"learning/candidates/{candidate.candidate_id}.json"
-        self.assertIn(source, tools.list_files("learning/**/*"))
-        self.assertNotIn(receipt.relative_to(self.root).as_posix(), tools.list_files("learning/**/*"))
+        tools.read_learning("L#" + source.removeprefix("learning/"))
         with self.assertRaises(ValueError):
-            tools.read(receipt.relative_to(self.root).as_posix())
+            tools.read_learning("L#" + receipt.relative_to(self.root / "learning").as_posix())
         MemoryTools(self.root, role="update").read_learning("L#" + source.removeprefix("learning/"))
 
     def test_curators_cannot_write_other_domains_or_processing_receipts(self):

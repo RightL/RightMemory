@@ -34,7 +34,14 @@ Explicit role overrides, including `[curation-parent.agent_cli]`, take
 precedence. Configured parents now require configured domain workers.
 
 Refresh the runtime dependencies when upgrading a standalone installation.
-Update and Maintenance use `pydantic-ai-harness` for document tools.
+Standalone file tools now use `pydantic-ai-harness`. If you maintain custom
+instructions, use `list_files`, `grep` and `read_file` in place of `glob`,
+`outline_file`, `read_command` and `read`. Use `edit_file` with one unique
+`old_text` and `new_text` pair or a batch of `replacements`. There is no
+`replace_all` flag. For a Markdown outline, search for `^#` with `grep`.
+Use `git_status` and `git_diff` for read-only Git inspection. Retrieve and
+CLI-agent keep their existing tools.
+In Update and Maintenance, each curator edits its own files.
 The parent handles validation and Git writes for the selected domains.
 Existing model settings and stored content need no changes for these tools.
 
