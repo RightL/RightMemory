@@ -13,8 +13,6 @@ from ..git_share_transport import is_git_share_url
 from ..config import (
     RUNTIME_ROLES,
     load_config,
-    load_insight_watch_config,
-    load_pruner_config,
     load_sync_config,
 )
 from ..opening_context import OpeningContextError, build_opening_context
@@ -47,7 +45,6 @@ from ..shared_views import (
 )
 from ..status import collect_status
 from .readers import (
-    list_insight_artifacts,
     list_log_artifacts,
     list_memory_artifacts,
     read_artifact_text,
@@ -77,7 +74,6 @@ class WebStudioService:
             "active_root": str(self.memory_root),
             "git": _json_safe(status.git),
             "watches": [_json_safe(watch) for watch in status.watches],
-            "insight": _json_safe(status.insight),
             "curation": _json_safe(status.curation),
             "shared_views": {
                 "provider_view_count": len(shared_views["provider_views"]),
@@ -179,8 +175,6 @@ class WebStudioService:
             "config_path": str(config_path),
             "config_exists": config_path.is_file(),
             "runtime": {
-                "insight_watch": _settings_loader(load_insight_watch_config, self.memory_root),
-                "pruner": _settings_loader(load_pruner_config, self.memory_root),
                 "sync": _settings_loader(load_sync_config, self.memory_root),
             },
             "roles": [_role_settings(role, self.memory_root) for role in sorted(RUNTIME_ROLES)],
@@ -192,16 +186,6 @@ class WebStudioService:
 
     def memory_file(self, file_id: str) -> dict[str, Any] | None:
         artifact = resolve_artifact(list_memory_artifacts(self.memory_root), file_id)
-        if artifact is None:
-            return None
-        return {**artifact.summary(self.memory_root), "text": read_artifact_text(artifact)}
-
-    def insights(self) -> dict[str, Any]:
-        artifacts = list_insight_artifacts(self.memory_root)
-        return {"insights": [artifact.summary(self.memory_root) for artifact in artifacts]}
-
-    def insight(self, insight_id: str) -> dict[str, Any] | None:
-        artifact = resolve_artifact(list_insight_artifacts(self.memory_root), insight_id)
         if artifact is None:
             return None
         return {**artifact.summary(self.memory_root), "text": read_artifact_text(artifact)}

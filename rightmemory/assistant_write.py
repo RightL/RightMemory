@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .automatic_effects import memory_operation_effects, prepare_memory_operation_effects
+from .automatic_effects import PUBLISH_EFFECT, prepare_memory_operation_effects
 from .curation_budget import require_domain_budget
 from .learning import curation_domains, curation_owner
 from .isolated_write import (
@@ -20,7 +20,7 @@ from .isolated_write import (
     MemoryVersionConflictError,
 )
 from .platform import lock_file, unlock_file
-from .semantic_operation import FINAL_PHASES, SemanticOperationStore
+from .semantic_operation import FINAL_PHASES, OperationEffect, SemanticOperationStore
 from .session import MemoryWriteLock, _ensure_durable_directory, _ensure_runtime_gitignore, _fsync_directory
 
 
@@ -145,6 +145,9 @@ class AssistantWriteManager:
                         require_domain_budget(worktree, domain, state_root=self.memory_root)
                 return task.output or ""
 
+            publishes_memory = self.role == "update" or (
+                self.role == "curation-parent" and "memory" in curation_domains(task.input_data["domain"])
+            )
             try:
                 return self.supervisor.run(
                     import_commits,
@@ -154,18 +157,12 @@ class AssistantWriteManager:
                         "task_id": task.task_id, "batch_id": task.batch_id,
                         "base_commit": task.base_commit, "input": task.input_data,
                     },
-                    effects_for_outcome=(
-                        lambda paths, commits: memory_operation_effects(self.memory_root, paths, commits)
-                    ) if self.role == "update" or (
-                        self.role == "curation-parent" and "memory" in curation_domains(task.input_data["domain"])
-                    ) else None,
+                    effects=(OperationEffect(PUBLISH_EFFECT),) if publishes_memory else (),
                     prepare_effects=(
                         lambda operation_id, worktree: prepare_memory_operation_effects(
                             self.memory_root, operation_id, worktree,
                         )
-                    ) if self.role == "update" or (
-                        self.role == "curation-parent" and "memory" in curation_domains(task.input_data["domain"])
-                    ) else None,
+                    ) if publishes_memory else None,
                     external_finalizer=finalizer,
                     check_current=check_current,
                 )

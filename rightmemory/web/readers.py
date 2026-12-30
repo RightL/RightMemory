@@ -41,17 +41,6 @@ def list_memory_artifacts(memory_root: Path) -> list[WebArtifact]:
     return _dedupe_artifacts(artifacts)
 
 
-def list_insight_artifacts(memory_root: Path) -> list[WebArtifact]:
-    root = Path(memory_root)
-    insight_root = root / "insight_logs"
-    paths = sorted(
-        (path for path in insight_root.glob("*.md") if path.is_file() and not path.is_symlink()),
-        key=lambda path: path.stat().st_mtime if path.exists() else 0,
-        reverse=True,
-    )
-    return [_artifact(root, "insight", path) for path in paths]
-
-
 def list_log_artifacts(memory_root: Path) -> list[WebArtifact]:
     root = Path(memory_root)
     artifacts = [

@@ -24,12 +24,9 @@ class WebStudioReadApiTests(unittest.TestCase):
         (view / "dist").mkdir(parents=True)
         (view / "view.md").write_text("# Alice Auth API\n", encoding="utf-8")
         (view / "dist" / "MEMORY.md").write_text("# Auth API {#auth-api} → []\n", encoding="utf-8")
-        insight = self.root / "insight_logs"
-        insight.mkdir()
-        (insight / "2026-06-13.md").write_text("# Insight\n\nUseful pattern.\n", encoding="utf-8")
-        log = self.root / ".runtime" / "watch" / "insight.log"
+        log = self.root / ".runtime" / "watch" / "sync.log"
         log.parent.mkdir(parents=True)
-        log.write_text("old\nrecent insight message\n", encoding="utf-8")
+        log.write_text("old\nrecent sync message\n", encoding="utf-8")
         self.client = TestClient(create_web_app(self.root))
         session = self.client.get("/api/session")
         self.csrf = session.json()["csrf_token"]
@@ -64,29 +61,21 @@ class WebStudioReadApiTests(unittest.TestCase):
         self.assertIn("Auth API notes.", content.json()["data"]["text"])
         self.assertEqual(rejected.status_code, 404)
 
-    def test_insights_list_and_preview(self):
-        listing = self.client.get("/api/insights")
-        insight_id = listing.json()["data"]["insights"][0]["id"]
-        detail = self.client.get(f"/api/insights/{insight_id}")
-
-        self.assertEqual(listing.status_code, 200)
-        self.assertEqual(detail.status_code, 200)
-        self.assertIn("Useful pattern.", detail.json()["data"]["text"])
-
     def test_logs_list_and_tail_known_files(self):
         listing = self.client.get("/api/logs")
         logs = {item["id"]: item for item in listing.json()["data"]["logs"]}
-        detail = self.client.get("/api/logs/watch:insight")
-        rejected = self.client.get("/api/logs/../../insight.log")
+        detail = self.client.get("/api/logs/watch:sync")
+        rejected = self.client.get("/api/logs/../../sync.log")
 
         self.assertEqual(listing.status_code, 200)
-        self.assertIn("watch:insight", logs)
+        self.assertIn("watch:sync", logs)
         self.assertEqual(detail.status_code, 200)
-        self.assertIn("recent insight message", detail.json()["data"]["text"])
+        self.assertIn("recent sync message", detail.json()["data"]["text"])
         self.assertEqual(rejected.status_code, 404)
 
     def test_missing_known_log_returns_structured_missing_result(self):
-        detail = self.client.get("/api/logs/watch:pruner")
+        (self.root / ".runtime" / "watch" / "sync.log").unlink()
+        detail = self.client.get("/api/logs/watch:sync")
 
         self.assertEqual(detail.status_code, 200)
         self.assertTrue(detail.json()["data"]["missing"])

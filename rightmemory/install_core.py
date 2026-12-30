@@ -39,8 +39,6 @@ MEMORY_GITIGNORE = """\
 !shared_views/*/recipe.toml
 !shared_views/*/question.toml
 !shared_views/*/.gitignore
-!insight_logs/
-!insight_logs/*.md
 !learning/
 !learning/**
 """
@@ -125,8 +123,6 @@ def _read_install_config(setup: InstallConfig, install_mode: str) -> str:
         config.load_curation_history_config(root)
         config.load_curation_token_limits(root)
         maintenance = config.load_curation_maintenance_config(root)
-        config.load_insight_watch_config(root)
-        config.load_pruner_config(root)
 
         print(f"Settings from {setup.template}")
         if retrieve.embedding:
@@ -220,7 +216,6 @@ class Installer:
                 self._bootstrap_state()
             else:
                 self._preserve_existing_state()
-            (self.memory_root / "insight_logs").mkdir(parents=True, exist_ok=True)
             self._ensure_memory_git()
             if not setup:
                 self._install_runtime()
@@ -421,10 +416,6 @@ class Installer:
             if (name.startswith("MEMORY_") or name.startswith("PURSUIT_")) and name.endswith(".md"):
                 return True
 
-        insight_logs = self.memory_root / "insight_logs"
-        if insight_logs.is_dir() and any(path.name.endswith(".md") for path in insight_logs.iterdir()):
-            return True
-
         shared_views = self.memory_root / "shared_views"
         if shared_views.is_dir():
             shared_view_files = {"view.md", "retriever.md", "recipe.toml", "question.toml", ".gitignore"}
@@ -522,11 +513,6 @@ class Installer:
             for view_dir in sorted(path for path in shared_views.iterdir() if path.is_dir()):
                 for name in ("view.md", "retriever.md", "recipe.toml", "question.toml", ".gitignore"):
                     add(f"shared_views/{view_dir.name}/{name}")
-        insight_logs = self.memory_root / "insight_logs"
-        if insight_logs.is_dir():
-            files.extend(
-                f"insight_logs/{path.name}" for path in sorted(insight_logs.glob("*.md")) if path.is_file()
-            )
         files.extend(path.relative_to(self.memory_root).as_posix() for path in learning_files(self.memory_root))
         return files
 
@@ -737,8 +723,7 @@ class Installer:
         _write_utf8(install_stamp, stamp)
         print(f"  [refresh] {install_stamp}")
         if self.mode != "assistant":
-            print("             running watch processes refresh after their current cycle or sleep check")
-            print("             run rightmemory watch start or restart to start newly added watch targets")
+            print("             a running sync watcher refreshes after its current cycle or sleep check")
 
     def _print_next_steps(self) -> None:
         separator = "\\" if self.is_windows else "/"
@@ -787,14 +772,14 @@ class Installer:
             "maintenance are installed as separate explicit skills."
         )
         print(
-            "  5. Optional background pruning, insight, and sync: "
+            "  5. Optional background sync: "
             "rightmemory watch start"
         )
         print()
         print("Re-run the installer any time you pull updates from the RightMemory repo;")
         print(
             "your existing MEMORY.md, MEMORY_*.md, PURSUITS.md, PURSUIT_*.md, "
-            "learning/, corrections.md, and insight_logs/ are preserved."
+            "learning/ and corrections.md are preserved."
         )
 
     def _git(self, *args: str) -> None:

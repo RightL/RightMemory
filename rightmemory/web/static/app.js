@@ -11,7 +11,6 @@ const titleByPanel = {
   "pursuit-map": "Pursuit Map",
   shared: "Shared Views",
   memory: "Memory",
-  insights: "Insights",
   activity: "Activity",
   status: "Status",
   settings: "Settings",
@@ -818,11 +817,6 @@ async function renderMemory() {
   return renderArtifactBrowser("Memory Files", payload.data.files || [], "memory", "/api/memory/files");
 }
 
-async function renderInsights() {
-  const payload = await fetchJson("/api/insights");
-  return renderArtifactBrowser("Insight Logs", payload.data.insights || [], "insight", "/api/insights");
-}
-
 async function renderActivity() {
   const activity = await fetchJson("/api/activity");
   const logs = await fetchJson("/api/logs");
@@ -867,7 +861,6 @@ async function renderStatus() {
           : "<p>No watches configured.</p>"
       }
     </section>
-    ${renderStatusSection("Insight", status.insight)}
     ${renderStatusSection("Curation", status.curation, true)}
   `;
 }
@@ -923,8 +916,6 @@ async function renderSettings() {
       </div>
       <div class="settings-grid">
         ${settingTile("Config", settings.config_exists ? "rightmemory.toml found" : "Using defaults", settings.config_path)}
-        ${runtimeTile("Insight", settings.runtime?.insight_watch)}
-        ${runtimeTile("Pruner", settings.runtime?.pruner)}
         ${runtimeTile("Sync", settings.runtime?.sync)}
       </div>
     </section>
@@ -993,12 +984,6 @@ function runtimeTile(title, wrapper) {
   const value = wrapper.value || {};
   if (typeof value.enabled === "boolean") {
     return settingTile(title, value.enabled ? "Enabled" : "Disabled", `stale pull: ${value.stale_pull_after_hours || "default"}h`);
-  }
-  if (typeof value.trigger_points !== "undefined") {
-    return settingTile(title, `${value.trigger_points} trigger points`, `check every ${value.check_interval_seconds}s`);
-  }
-  if (typeof value.generation_commits !== "undefined") {
-    return settingTile(title, `${value.generation_commits} commits`, `${value.revival_grace_checkpoints} revival checkpoints`);
   }
   return settingTile(title, "Configured");
 }
@@ -1099,8 +1084,6 @@ async function loadPanel() {
     html = await renderSharedViews();
   } else if (state.panel === "memory") {
     html = await renderMemory();
-  } else if (state.panel === "insights") {
-    html = await renderInsights();
   } else if (state.panel === "activity") {
     html = await renderActivity();
   } else if (state.panel === "status") {

@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from .config import MEMORY_ROOT_ENV
-from .isolated_write import IsolatedWriteSupervisor
 from .platform import (
     detached_process_kwargs,
     lock_file,
@@ -27,20 +26,8 @@ INSTALL_STAMP_FILE = "install.stamp"
 MANAGED_WATCH_ENV = "RIGHTMEMORY_MANAGED_WATCH"
 WATCH_HANDOFF_PID_ENV = "RIGHTMEMORY_WATCH_HANDOFF_PID"
 WATCH_START_TIMEOUT_SECONDS = 10
-MANAGED_WATCH_TARGETS = (
-    "pruner",
-    "insight",
-    "sync",
-)
-WATCH_COMMANDS = {
-    "pruner": ("prune", "watch"),
-    "insight": ("insight", "watch"),
-    "sync": ("sync", "watch"),
-}
-WATCH_CLEANUP_ROLES = {
-    "pruner": "pruner",
-    "insight": "insight",
-}
+WATCH_COMMANDS = {"sync": ("sync", "watch")}
+MANAGED_WATCH_TARGETS = tuple(WATCH_COMMANDS)
 
 
 class WatchLock:
@@ -179,10 +166,6 @@ def start_managed_watch(memory_root: Path, name: str, python_executable: str | N
     watch_pid_path(memory_root, name).unlink(missing_ok=True)
     watch_identity_path(memory_root, name).unlink(missing_ok=True)
     watch_stop_path(memory_root, name).unlink(missing_ok=True)
-
-    cleanup_role = WATCH_CLEANUP_ROLES.get(name)
-    if cleanup_role is not None:
-        IsolatedWriteSupervisor(memory_root, cleanup_role).cleanup_stale()
 
     runtime_root = memory_root / ".runtime"
     _ensure_runtime_gitignore(runtime_root)

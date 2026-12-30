@@ -14,9 +14,6 @@ MEMORY_ROOT = Path(os.environ.get(MEMORY_ROOT_ENV, "~/.rightmemory")).expanduser
 _STATE_ROOT_UNSET = cast(Path, object())
 CONFIG_PATH = MEMORY_ROOT / "rightmemory.toml"
 ROLES = {
-    "historian",
-    "insight",
-    "pruner",
     "retrieve",
     "shared-view-builder",
     "sync-reconciler",
@@ -26,20 +23,12 @@ CURATION_PARENT_ROLE = "curation-parent"
 RUNTIME_ROLES = ROLES | CURATOR_ROLES | {"update", CURATION_PARENT_ROLE}
 MODEL_FALLBACK_ROLES = (
     "update",
-    "insight",
-    "pruner",
     "sync-reconciler",
-    "historian",
     "shared-view-builder",
 )
 DEFAULT_MAX_TOOL_RETRIES = 10
 DEFAULT_RETRIEVE_MAX_OUTPUT_CHARS = 100_000
 DEFAULT_SYNC_STALE_PULL_HOURS = 24
-DEFAULT_PRUNER_GENERATION_COMMITS = 70
-DEFAULT_PRUNER_REVIVAL_GRACE_CHECKPOINTS = 2
-DEFAULT_INSIGHT_TRIGGER_POINTS = 150.0
-DEFAULT_INSIGHT_UPDATE_CANDIDATE_POINTS = 1.0
-DEFAULT_INSIGHT_CHECK_INTERVAL_SECONDS = 3000
 CODEX_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
 
 
@@ -62,21 +51,6 @@ class SyncConfig:
     memory_root: Path = MEMORY_ROOT
     enabled: bool = False
     stale_pull_after_hours: int = DEFAULT_SYNC_STALE_PULL_HOURS
-
-
-@dataclass(frozen=True)
-class InsightWatchConfig:
-    memory_root: Path = MEMORY_ROOT
-    trigger_points: float = DEFAULT_INSIGHT_TRIGGER_POINTS
-    update_candidate_points: float = DEFAULT_INSIGHT_UPDATE_CANDIDATE_POINTS
-    check_interval_seconds: int = DEFAULT_INSIGHT_CHECK_INTERVAL_SECONDS
-
-
-@dataclass(frozen=True)
-class PrunerConfig:
-    memory_root: Path = MEMORY_ROOT
-    generation_commits: int = DEFAULT_PRUNER_GENERATION_COMMITS
-    revival_grace_checkpoints: int = DEFAULT_PRUNER_REVIVAL_GRACE_CHECKPOINTS
 
 
 @dataclass(frozen=True)
@@ -266,91 +240,6 @@ def _executor_runtime_config(
     )
 
 
-def load_insight_watch_config(memory_root: Path | None = None) -> InsightWatchConfig:
-    root = _active_memory_root(memory_root)
-    data = _load_raw_config(memory_root)
-
-    if not root.exists():
-        raise FileNotFoundError(f"RightMemory memory root does not exist: {root}")
-
-    _reject_unknown_keys(data, _top_level_keys(), "top-level")
-    section = data.get("insight", {})
-    if section is None:
-        section = {}
-    if not isinstance(section, dict):
-        raise ValueError("[insight] must be a TOML table")
-    _reject_unknown_keys(section, {"model", "agent_cli", "watch"}, "[insight]")
-
-    watch = section.get("watch", {})
-    if watch is None:
-        watch = {}
-    if not isinstance(watch, dict):
-        raise ValueError("[insight.watch] must be a TOML table")
-    _reject_unknown_keys(
-        watch,
-        {"trigger_points", "update_candidate_points", "check_interval_seconds"},
-        "[insight.watch]",
-    )
-
-    return InsightWatchConfig(
-        memory_root=root,
-        trigger_points=_positive_number(
-            watch,
-            "trigger_points",
-            DEFAULT_INSIGHT_TRIGGER_POINTS,
-            "[insight.watch]",
-        ),
-        update_candidate_points=_positive_number(
-            watch,
-            "update_candidate_points",
-            DEFAULT_INSIGHT_UPDATE_CANDIDATE_POINTS,
-            "[insight.watch]",
-        ),
-        check_interval_seconds=_positive_integer(
-            watch,
-            "check_interval_seconds",
-            DEFAULT_INSIGHT_CHECK_INTERVAL_SECONDS,
-            "[insight.watch]",
-        ),
-    )
-
-
-def load_pruner_config(memory_root: Path | None = None) -> PrunerConfig:
-    root = _active_memory_root(memory_root)
-    data = _load_raw_config(memory_root)
-
-    if not root.exists():
-        raise FileNotFoundError(f"RightMemory memory root does not exist: {root}")
-
-    _reject_unknown_keys(data, _top_level_keys(), "top-level")
-    section = data.get("pruner", {})
-    if section is None:
-        section = {}
-    if not isinstance(section, dict):
-        raise ValueError("[pruner] must be a TOML table")
-    _reject_unknown_keys(
-        section,
-        {"model", "agent_cli", "generation_commits", "revival_grace_checkpoints"},
-        "[pruner]",
-    )
-
-    return PrunerConfig(
-        memory_root=root,
-        generation_commits=_positive_integer(
-            section,
-            "generation_commits",
-            DEFAULT_PRUNER_GENERATION_COMMITS,
-            "[pruner]",
-        ),
-        revival_grace_checkpoints=_positive_integer(
-            section,
-            "revival_grace_checkpoints",
-            DEFAULT_PRUNER_REVIVAL_GRACE_CHECKPOINTS,
-            "[pruner]",
-        ),
-    )
-
-
 def load_sync_config(memory_root: Path | None = None) -> SyncConfig:
     root = _active_memory_root(memory_root)
     data = _load_raw_config(memory_root)
@@ -482,10 +371,6 @@ def _role_section(data: dict[str, object], role: str) -> dict[str, object]:
 
 def _allowed_role_keys(role: str) -> set[str]:
     allowed = {"model", "agent_cli"}
-    if role == "insight":
-        allowed.add("watch")
-    if role == "pruner":
-        allowed.update({"generation_commits", "revival_grace_checkpoints"})
     if role == "retrieve":
         allowed.update({"max_output_chars", "backend", "embedding", "decision", "filter"})
     return allowed

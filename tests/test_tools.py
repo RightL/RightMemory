@@ -281,7 +281,7 @@ class MemoryToolsTests(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(b"internal")
-            for role in ("historian", "pruner", "sync-reconciler", "shared-view-builder"):
+            for role in ("sync-reconciler", "shared-view-builder"):
                 with self.subTest(role=role, name=name), self.assertRaises(ValueError):
                     MemoryTools(self.root, role).read_file(name)
 
@@ -442,7 +442,7 @@ class MemoryToolsTests(unittest.TestCase):
         (self.root / "corrections.md").write_text("private updater feedback\n", encoding="utf-8")
 
         with self.assertRaises(ValueError):
-            MemoryTools(self.root, role="pruner").read_file("corrections.md")
+            MemoryTools(self.root, role="shared-view-builder").read_file("corrections.md")
         MemoryTools(self.root, role="update").read_file("corrections.md")
 
     def test_only_guidance_curator_and_sync_can_modify_fixed_correction_collections(self):
@@ -452,7 +452,7 @@ class MemoryToolsTests(unittest.TestCase):
         )
         for path in paths:
             (self.root / path).write_text("# Curated corrections\n", encoding="utf-8")
-            for role in (None, "update", "pruner", "historian", "skills-curator"):
+            for role in (None, "update", "skills-curator"):
                 with self.subTest(path=path, role=role):
                     tools = MemoryTools(self.root, role=role)
                     tools.read_file(path)
@@ -476,54 +476,31 @@ class MemoryToolsTests(unittest.TestCase):
         self.assertIn(paths[0], self._git("diff", "--cached", "--name-only"))
         self.assertIn(paths[1], self._git("diff", "--cached", "--name-only"))
 
-    def test_ordinary_memory_roles_preserve_skill_backing_files(self):
-        for role in ("update", "pruner"):
-            with self.subTest(role=role):
-                ordinary = self.root / "MEMORY_research-notes.md"
-                ordinary.write_text("# Linked resource\n", encoding="utf-8")
-                skill = self.root / "MEMORY_SKILL_two-pass-review.md"
-                skill.write_text("# Existing skill\n", encoding="utf-8")
-                tools = MemoryTools(self.root, role=role)
-                tools.read_file(ordinary.name)
-                edit(tools, ordinary.name, "Linked", "Maintained")
-                tools.read_file(skill.name)
-                with self.assertRaises(ValueError):
-                    tools.edit_target(skill.name)
-                with self.assertRaises(ValueError):
-                    tools.delete_file(skill.name)
-                self.assertEqual(skill.read_text(encoding="utf-8"), "# Existing skill\n")
+    def test_memory_curator_preserves_skill_backing_files(self):
+        ordinary = self.root / "MEMORY_research-notes.md"
+        ordinary.write_text("# Linked resource\n", encoding="utf-8")
+        skill = self.root / "MEMORY_SKILL_two-pass-review.md"
+        skill.write_text("# Existing skill\n", encoding="utf-8")
+        tools = MemoryTools(self.root, role="update")
+        tools.read_file(ordinary.name)
+        edit(tools, ordinary.name, "Linked", "Maintained")
+        tools.read_file(skill.name)
+        with self.assertRaises(ValueError):
+            tools.edit_target(skill.name)
+        with self.assertRaises(ValueError):
+            tools.delete_file(skill.name)
+        self.assertEqual(skill.read_text(encoding="utf-8"), "# Existing skill\n")
 
-    def test_insight_tools_commit_only_insight_logs(self):
-        self._git("init")
-        self._git("config", "user.email", "test@example.com")
-        self._git("config", "user.name", "Test User")
-        (self.root / "MEMORY.md").write_text("# Domain\n", encoding="utf-8")
-        (self.root / "insight_logs").mkdir()
-        (self.root / "insight_logs" / "2026-05-30-143012.md").write_text("# Insight\n", encoding="utf-8")
-        tools = MemoryTools(self.root, role="insight")
-
-        result = tools.git_add(["insight_logs/2026-05-30-143012.md"])
-
-        self.assertEqual(result, "staged: insight_logs/2026-05-30-143012.md")
-        with self.assertRaisesRegex(ValueError, r"insight_logs/\*\.md"):
-            tools.git_add(["MEMORY.md"])
-
-    def test_pruner_tools_reject_unrelated_logs(self):
+    def test_update_tools_reject_unrelated_logs(self):
         self._git("init")
         (self.root / "unrelated_logs").mkdir()
         (self.root / "unrelated_logs" / "2026-05-30.md").write_text("# Unrelated log\n", encoding="utf-8")
-        tools = MemoryTools(self.root, role="pruner")
+        tools = MemoryTools(self.root, role="update")
 
         with self.assertRaises(ValueError):
             tools.git_add(["unrelated_logs/2026-05-30.md"])
 
-    def test_insight_create_file_rejects_active_memory(self):
-        tools = MemoryTools(self.root, role="insight")
-
-        with self.assertRaisesRegex(ValueError, r"can only write insight_logs/\*\.md"):
-            tools.create_file("MEMORY_new.md", "# New\n")
-
-    def test_sync_reconciler_can_repair_active_memory_and_insight_logs(self):
+    def test_sync_reconciler_can_repair_active_memory_but_not_archived_logs(self):
         self._git("init")
         self._git("config", "user.email", "test@example.com")
         self._git("config", "user.name", "Test User")
@@ -533,9 +510,11 @@ class MemoryToolsTests(unittest.TestCase):
         insight.write_text("# Insight\n", encoding="utf-8")
         tools = MemoryTools(self.root, role="sync-reconciler")
 
-        result = tools.git_add(["MEMORY.md", "insight_logs/2026-05-30-143012.md"])
+        with self.assertRaises(ValueError):
+            tools.git_add(["MEMORY.md", "insight_logs/2026-05-30-143012.md"])
+        result = tools.git_add(["MEMORY.md"])
 
-        self.assertEqual(result, "staged: MEMORY.md, insight_logs/2026-05-30-143012.md")
+        self.assertEqual(result, "staged: MEMORY.md")
         with self.assertRaises(ValueError):
             tools.git_add(["rightmemory.toml"])
 
@@ -738,28 +717,6 @@ class MemoryToolsTests(unittest.TestCase):
         self.assertIn("failed:", result)
         self.assertIn("file view source is invalid", result)
 
-    def test_insight_read_tools_are_limited_to_active_memory_and_insight_logs(self):
-        (self.root / "MEMORY.md").write_text("# Domain\n\nmemory beta\n", encoding="utf-8")
-        (self.root / "MEMORY_detail.md").write_text("# Detail\n", encoding="utf-8")
-        insight = self.root / "insight_logs" / "2026-05-30-143012.md"
-        insight.parent.mkdir()
-        insight.write_text("# Insight\n\nreflection beta\n", encoding="utf-8")
-        unrelated = self.root / "unrelated_logs" / "2026-05-30.md"
-        unrelated.parent.mkdir()
-        unrelated.write_text("# Unrelated log\n\nsecret beta\n", encoding="utf-8")
-        runtime = self.root / ".runtime" / "state.json"
-        runtime.parent.mkdir()
-        runtime.write_text('{"secret":"beta"}\n', encoding="utf-8")
-        (self.root / "rightmemory.toml").write_text("secret = 'beta'\n", encoding="utf-8")
-        tools = MemoryTools(self.root, role="insight")
-
-        tools.read_file("MEMORY.md")
-        tools.read_file("insight_logs/2026-05-30-143012.md")
-        for path in ("rightmemory.toml", "unrelated_logs/2026-05-30.md", ".runtime/state.json",
-                     "insight_logs/hidden/note.md", "MEMORY_fake/note.md"):
-            with self.subTest(path=path), self.assertRaises(ValueError):
-                tools.read_file(path)
-
     def test_git_add_accepts_memory_skill_files(self):
         self._git("init")
         self._git("config", "user.email", "test@example.com")
@@ -875,82 +832,13 @@ class MemoryToolsTests(unittest.TestCase):
         self.assertIn("memory: review codex transcript s1", log)
         self.assertIn("Durable memory updated", log)
 
-    def test_git_commit_allows_empty_prune_checkpoint(self):
-        self._git("init")
-        self._git("config", "user.email", "test@example.com")
-        self._git("config", "user.name", "Test User")
-        (self.root / "MEMORY.md").write_text("# Domain\n", encoding="utf-8")
-        self.tools.git_add(["MEMORY.md"])
-        self.tools.git_commit("memory: add domain")
-
-        result = self.tools.git_commit(
-            "prune: checkpoint",
-            body="Boundary: HEAD\n\nRemoved:\n(none)",
-            allow_empty=True,
-        )
-
-        self.assertIn("committed", result)
-        self.assertEqual(self._git("log", "-1", "--format=%s"), "prune: checkpoint")
-        self.assertEqual(self.tools.git_status(), "")
-
-    def test_git_commit_rejects_non_prune_empty_commit(self):
+    def test_git_commit_rejects_empty_commit(self):
         self._git("init")
         self._git("config", "user.email", "test@example.com")
         self._git("config", "user.name", "Test User")
 
-        with self.assertRaisesRegex(ValueError, "empty commits are limited"):
-            self.tools.git_commit("memory: empty", allow_empty=True)
-
-        with self.assertRaisesRegex(ValueError, "empty commits are limited"):
-            self.tools.git_commit("prune: expired active memory", allow_empty=True)
-
-    def test_git_log_and_show_file_read_prune_history(self):
-        self._git("init")
-        self._git("config", "user.email", "test@example.com")
-        self._git("config", "user.name", "Test User")
-        (self.root / "MEMORY.md").write_text("# Domain\n\n- `old` old value\n", encoding="utf-8")
-        self.tools.git_add(["MEMORY.md"])
-        self.tools.git_commit("memory: add old")
-        old_head = self._git("rev-parse", "HEAD")
-        self._git("commit", "--allow-empty", "-m", "memory: mentions prune", "-m", "prune: not a checkpoint")
-        self.tools.git_commit(
-            "prune: checkpoint",
-            body="Removed:\n- MEMORY.md#old | old value\n",
-            allow_empty=True,
-        )
-
-        log = self.tools.git_log()
-        shown = self.tools.git_show_file(old_head, "MEMORY.md")
-
-        self.assertIn("subject prune: checkpoint", log)
-        self.assertIn("MEMORY.md#old", log)
-        self.assertNotIn("memory: mentions prune", log)
-        self.assertIn("1: # Domain", shown)
-        self.assertIn("3: - `old` old value", shown)
-
-    def test_git_show_file_reports_file_missing_at_revision(self):
-        self._git("init")
-        self._git("config", "user.email", "test@example.com")
-        self._git("config", "user.name", "Test User")
-        (self.root / "MEMORY.md").write_text("# Domain\n", encoding="utf-8")
-        self.tools.git_add(["MEMORY.md"])
-        self.tools.git_commit("memory: add root")
-        old_head = self._git("rev-parse", "HEAD")
-        (self.root / "MEMORY_new.md").write_text("# New Domain\n", encoding="utf-8")
-        self.tools.git_add(["MEMORY_new.md"])
-        self.tools.git_commit("memory: add new detail")
-
-        shown = self.tools.git_show_file(old_head, "MEMORY_new.md")
-
-        self.assertEqual(shown, f"[file not present at revision: {old_head}:MEMORY_new.md]")
-
-    def test_git_show_file_rejects_unsafe_revision_and_path(self):
-        self._git("init")
-
-        with self.assertRaisesRegex(ValueError, "revision"):
-            self.tools.git_show_file("--help", "MEMORY.md")
-        with self.assertRaisesRegex(ValueError, "history paths"):
-            self.tools.git_show_file("HEAD", "../MEMORY.md")
+        with self.assertRaisesRegex(ValueError, "no staged changes"):
+            self.tools.git_commit("memory: empty")
 
     def test_git_commit_rejects_nul_in_subject(self):
         self._git("init")

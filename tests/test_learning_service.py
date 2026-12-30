@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 from rightmemory.assistant_write import AssistantStaleVersionError, AssistantWriteManager
 from rightmemory.config import RuntimeConfig, load_config, load_sync_config
-from rightmemory.insight_trigger import InsightTriggerStore
 from rightmemory.learning import (
     LEARNING_DOMAINS, learning_batch_candidate_ids, learning_claims, list_learning_candidates,
 )
@@ -1335,10 +1334,10 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(completed["status"], "completed")
         self.assertIn("retained", (self.root / "MEMORY.md").read_text(encoding="utf-8"))
         self.assertEqual({effect["name"]: effect["status"] for effect in completed["effects"]}, {
-            "memory-pressure": "done", "file-view-publish": "failed",
+            "file-view-publish": "failed",
         })
-        points = InsightTriggerStore(self.root).read().points
-        self.assertGreater(points, 0)
+        outbox = SemanticOperationStore(self.root).effect_state_root(completed["operation_id"], "file-view-publish")
+        self.assertTrue(outbox.is_dir())
         later = self._submit("New evidence arriving before publication recovery", "later")
         self._use_default_batch_policy()
         before = {path.relative_to(self.root): path.read_bytes() for path in (self.root / ".runtime").rglob("*") if path.is_file() and not path.is_symlink()}
@@ -1359,8 +1358,8 @@ class LearningServiceTests(IsolatedWriteTestBase):
             retried = self.service.run("all")
         self.assertEqual(retried["status"], "completed")
         self.assertTrue(all(effect["status"] == "done" for effect in retried["effects"]))
+        self.assertFalse(outbox.exists())
         self.assertEqual(retried["task_id"], task["task_id"])
-        self.assertEqual(InsightTriggerStore(self.root).read().points, points)
         self.assertEqual(self._git("rev-parse", "HEAD"), head)
         self.assertEqual([item.candidate_id for item in list_learning_candidates(self.root, domain="memory")], [later])
         notice = next(item for item in self.service.notices() if item["domain"] == "all")
@@ -1368,37 +1367,12 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(notice["candidate_count"], 1)
         installer._require_installable_tasks()
 
-    def test_lost_pressure_effect_receipt_does_not_increment_twice(self):
-        self._submit()
-        task = self.service.begin("all")
-        self._finish_children(task)
-        text = (Path(task["worktree"]) / "MEMORY.md").read_text(encoding="utf-8")
-        self._commit(task, "MEMORY.md", text + "- `retained` durable result → []\n")
-        mark = SemanticOperationStore.mark_effect
-        interrupted = []
-
-        def lose_receipt(store, operation_id, effect_name, status, **kwargs):
-            if effect_name == "memory-pressure" and status == "done" and not interrupted:
-                interrupted.append(operation_id)
-                raise OSError("effect receipt interrupted")
-            return mark(store, operation_id, effect_name, status, **kwargs)
-
-        with patch.object(SemanticOperationStore, "mark_effect", lose_receipt):
-            completed = self.service.complete(task["task_id"])
-        self.assertEqual(completed["status"], "completed")
-        points = InsightTriggerStore(self.root).read().points
-        self.assertGreater(points, 0)
-        retried = self.service.complete(task["task_id"])
-        self.assertTrue(all(effect["status"] == "done" for effect in retried["effects"]))
-        self.assertEqual(InsightTriggerStore(self.root).read().points, points)
-
-    def test_no_change_completion_does_not_add_memory_pressure(self):
+    def test_no_change_completion_still_publishes_views(self):
         self._submit()
         task = self.service.begin("all")
         self._finish_children(task)
         completed = self.service.complete(task["task_id"])
         self.assertEqual(completed["changed_paths"], [])
-        self.assertEqual(InsightTriggerStore(self.root).read().points, 0)
         self.assertEqual([effect["name"] for effect in completed["effects"]], ["file-view-publish"])
 
     def test_effect_store_failure_keeps_completed_outcome_recoverable(self):

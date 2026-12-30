@@ -13,7 +13,6 @@ from .corrections import (
 )
 from .graph import (
     MEMORY_DETAIL_FILE_RE,
-    MEMORY_SKILL_FILE_RE,
     PURSUIT_DETAIL_FILE_RE,
     build_graph_manifest,
     resolve_backing_reference,
@@ -43,12 +42,10 @@ from .shared_view_package import FileViewPackageError, validate_file_view_packag
 from .shared_view_questions import validate_question_view_source, write_question_view
 
 
-FULL_READ_LINE_LIMIT = 200
 READ_TOOL_LINE_LIMIT = 2000
 READ_CHAR_LIMIT = 50_000
 COMMIT_MESSAGE_LINE_LIMIT = 120
 
-INSIGHT_LOG_FILE_RE = re.compile(r"^insight_logs/[A-Za-z0-9_.-]+\.md$")
 SHARED_VIEW_REGISTRY_PATH = "shared_views.toml"
 SHARE_REGISTRY_PATH = "shares.toml"
 SHARED_VIEW_DEFINITION_FILE_RE = re.compile(
@@ -56,18 +53,14 @@ SHARED_VIEW_DEFINITION_FILE_RE = re.compile(
 )
 RUNTIME_SHARED_VIEW_PATH_PREFIX = ".runtime/shared_views/"
 RUNTIME_SHARED_VIEW_IMPORTS_PATH_PREFIX = ".runtime/shared_views/imports/"
-GIT_REVISION_RE = re.compile(r"^[A-Za-z0-9_.^~/-]+$")
-PRUNE_SUBJECT_PREFIX = "prune:"
 UPDATE_WRITE_ROLES = {"update"}
 PURSUIT_MAP_WRITE_ROLES = {"pursuit-map"}
 CURATOR_DOMAINS = {"guidance-curator": "guidance", "skills-curator": "skills"}
 CURATOR_READ_ROLES = {*DOMAIN_ROLES.values(), CURATION_PARENT_ROLE}
 CORRECTIONS_READ_ROLES = {"sync-reconciler", *CURATOR_READ_ROLES}
 LEARNING_READ_ROLES = {"retrieve", *CORRECTIONS_READ_ROLES}
-INSIGHT_ROLES = {"insight"}
 SYNC_RECONCILER_ROLES = {"sync-reconciler"}
 SHARED_VIEW_BUILDER_ROLES = {"shared-view-builder"}
-INSIGHT_READ_PATHS = ("MEMORY.md", "MEMORY_*.md", "insight_logs/*.md")
 CURATION_READ_PATHS = (
     "MEMORY.md", "MEMORY_*.md", "PURSUITS.md", "PURSUIT_*.md", "corrections.md",
     "learning/guidance/*.md", "learning/experiences/*.md", "learning/skills/*/*",
@@ -512,65 +505,6 @@ class MemoryTools:
             command.extend(["--", *self.read_patterns()])
         return self._run_git(command)
 
-    def git_log(self, grep: str = r"^prune:", max_count: int = 20) -> str:
-        """Return recent git commits matching a message pattern."""
-        grep = grep.strip()
-        if not grep:
-            raise ValueError("grep must not be empty")
-        if "\x00" in grep or "\n" in grep:
-            raise ValueError("grep must not contain NUL bytes or newlines")
-        if isinstance(max_count, bool) or max_count < 1:
-            raise ValueError("max_count must be a positive integer")
-        max_count = min(max_count, 200)
-        if grep == r"^prune:":
-            commits = self._prune_subject_commits(max_count)
-            if not commits:
-                return "no matching commits"
-            return "\n".join(
-                self._run_git(
-                    [
-                        "git",
-                        "log",
-                        "--max-count=1",
-                        "--format=commit %H%nsubject %s%n%B%n---",
-                        commit_hash,
-                    ]
-                )
-                for commit_hash in commits
-            )
-        output = self._run_git(
-            [
-                "git",
-                "log",
-                f"--max-count={max_count}",
-                "--extended-regexp",
-                f"--grep={grep}",
-                "--format=commit %H%nsubject %s%n%B%n---",
-            ]
-        )
-        return output or "no matching commits"
-
-    def git_show_file(self, revision: str, path: str, max_lines: int = FULL_READ_LINE_LIMIT) -> str:
-        """Read a memory file as it existed at a git revision."""
-        revision = self._validate_git_revision(revision)
-        relative_path = self._allowed_history_path(path)
-        if isinstance(max_lines, bool) or max_lines < 1:
-            raise ValueError("max_lines must be a positive integer")
-        object_type = self._git_path_type_at_revision(revision, relative_path)
-        if object_type is None:
-            return f"[file not present at revision: {revision}:{relative_path}]"
-        if object_type != "blob":
-            raise ValueError(f"historical path is not a file at revision: {revision}:{relative_path}")
-        text = self._run_git(["git", "show", f"{revision}:{relative_path}"])
-        lines = text.splitlines()
-        end = min(len(lines), max_lines)
-        if not lines:
-            return "[empty file]"
-        output = self._format_lines(lines, 1, end)
-        if end < len(lines):
-            output += f"\n[truncated: showing lines 1-{end} of {len(lines)}; raise max_lines for more]"
-        return output
-
     def git_add(self, paths: list[str]) -> str:
         """Stage selected role-owned files under the RightMemory root."""
         if not paths:
@@ -590,22 +524,18 @@ class MemoryTools:
         self._run_git(["git", "add", "--", *relative_paths])
         return "staged: " + ", ".join(relative_paths)
 
-    def git_commit(self, message: str, body: str | None = None, allow_empty: bool = False) -> str:
+    def git_commit(self, message: str, body: str | None = None) -> str:
         """Commit staged role-owned files under the RightMemory root."""
         message = self._validate_commit_subject(message)
         body = self._validate_commit_body(body)
-        if allow_empty and message != "prune: checkpoint":
-            raise ValueError("empty commits are limited to prune: checkpoint")
         staged = self._run_git(["git", "diff", "--cached", "--name-only", "--no-renames", "--"])
         staged_files = [line for line in staged.splitlines() if line]
-        if not staged_files and not allow_empty:
+        if not staged_files:
             raise ValueError("no staged changes to commit")
         for path in staged_files:
             self._allowed_commit_path(path)
 
         command = ["git", "commit", "-m", message]
-        if allow_empty:
-            command.insert(2, "--allow-empty")
         if body is not None:
             command.extend(["-m", body])
         self._run_git(command)
@@ -863,12 +793,10 @@ class MemoryTools:
             return "curated content in " + ", ".join(self.curation_domains)
         if self.role in CURATOR_DOMAINS:
             return f"{CURATOR_DOMAINS[self.role]} learning content within the selected domain"
-        if self.role in INSIGHT_ROLES:
-            return "insight_logs/*.md"
         if self.role in SYNC_RECONCILER_ROLES:
             return (
                 "RightMemory state files (including fixed Agent Correction collections), "
-                "shared-view source files, or insight_logs/*.md"
+                "or shared-view source files"
             )
         if self.role in SHARED_VIEW_BUILDER_ROLES:
             return "shared_views/<id> source files"
@@ -887,8 +815,6 @@ class MemoryTools:
             return False
         if relative_path in FIXED_CORRECTION_COLLECTION_PATHS:
             return self.role in SYNC_RECONCILER_ROLES
-        if self.role in INSIGHT_ROLES:
-            return self._is_insight_log_path(relative_path)
         if self.role in SYNC_RECONCILER_ROLES:
             return (
                 self._is_active_rightmemory_path(relative_path)
@@ -896,7 +822,6 @@ class MemoryTools:
                 or relative_path == SHARED_VIEW_REGISTRY_PATH
                 or relative_path == SHARE_REGISTRY_PATH
                 or self._is_shared_view_definition_path(relative_path)
-                or self._is_insight_log_path(relative_path)
                 or (
                     is_learning_path(relative_path)
                     and not is_learning_state_path(relative_path)
@@ -906,8 +831,6 @@ class MemoryTools:
             return self._is_shared_view_definition_path(relative_path)
         if self.role in PURSUIT_MAP_WRITE_ROLES:
             return self._is_active_pursuit_path(relative_path)
-        if self.role == "pruner" and MEMORY_SKILL_FILE_RE.fullmatch(relative_path):
-            return False
         return self._is_active_memory_path(relative_path)
 
     def _allowed_write_path(self, path: str) -> str:
@@ -916,15 +839,6 @@ class MemoryTools:
         if self._is_allowed_write_path(relative_path):
             return relative_path
         raise ValueError(f"can only write {self._write_policy_label()}: {relative_path}")
-
-    def _allowed_history_path(self, path: str) -> str:
-        raw_path = Path(path)
-        if raw_path.is_absolute() or ".." in raw_path.parts:
-            raise ValueError("history paths must be relative memory files")
-        relative_path = raw_path.as_posix()
-        if self._is_active_memory_path(relative_path):
-            return relative_path
-        raise ValueError(f"can only read historical MEMORY.md or MEMORY_*.md files: {relative_path}")
 
     def _allowed_read_path(self, path: str) -> Path:
         resolved = self._resolve_path(path)
@@ -942,15 +856,11 @@ class MemoryTools:
             return self.role in CORRECTIONS_READ_ROLES
         if self.role in CURATOR_READ_ROLES or self.role == "retrieve":
             return self._is_active_pursuit_path(relative_path) or curation_owner(relative_path) is not None
-        if self.role in INSIGHT_ROLES:
-            return self._is_active_memory_path(relative_path) or self._is_insight_log_path(relative_path)
         return True
 
     def read_patterns(self) -> tuple[str, ...]:
         if self.role in CURATOR_READ_ROLES:
             return CURATION_READ_PATHS
-        if self.role in INSIGHT_ROLES:
-            return INSIGHT_READ_PATHS
         return ()
 
     def denied_patterns(self) -> tuple[str, ...]:
@@ -959,7 +869,7 @@ class MemoryTools:
             denied.append(CORRECTIONS_PATH)
         # Harness wildcards also match slashes. These files live in one directory.
         if self.read_patterns():
-            denied.extend(("MEMORY_*/*", "PURSUIT_*/*", "insight_logs/*/*"))
+            denied.extend(("MEMORY_*/*", "PURSUIT_*/*"))
         return tuple(denied)
 
     def _is_active_memory_path(self, relative_path: str) -> bool:
@@ -971,45 +881,8 @@ class MemoryTools:
     def _is_active_rightmemory_path(self, relative_path: str) -> bool:
         return self._is_active_memory_path(relative_path) or self._is_active_pursuit_path(relative_path)
 
-    def _is_insight_log_path(self, relative_path: str) -> bool:
-        return bool(INSIGHT_LOG_FILE_RE.fullmatch(relative_path))
-
     def _is_shared_view_definition_path(self, relative_path: str) -> bool:
         return bool(SHARED_VIEW_DEFINITION_FILE_RE.fullmatch(relative_path))
-
-    def _validate_git_revision(self, revision: str) -> str:
-        revision = revision.strip()
-        if not revision:
-            raise ValueError("revision must not be empty")
-        if revision.startswith("-") or not GIT_REVISION_RE.fullmatch(revision):
-            raise ValueError("revision contains unsupported characters")
-        return revision
-
-    def _git_path_type_at_revision(self, revision: str, path: str) -> str | None:
-        self._run_git(["git", "rev-parse", "--verify", f"{revision}^{{commit}}"])
-        process = subprocess.run(
-            ["git", "cat-file", "-t", f"{revision}:{path}"],
-            cwd=self.memory_root,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        if process.returncode != 0:
-            return None
-        return process.stdout.strip()
-
-    def _prune_subject_commits(self, max_count: int) -> list[str]:
-        output = self._run_git(["git", "log", "--format=%H %s"])
-        commits: list[str] = []
-        for line in output.splitlines():
-            commit_hash, separator, subject = line.partition(" ")
-            if separator and subject.startswith(PRUNE_SUBJECT_PREFIX):
-                commits.append(commit_hash)
-                if len(commits) >= max_count:
-                    break
-        return commits
 
     def _validate_commit_subject(self, message: str) -> str:
         message = message.strip()

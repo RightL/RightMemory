@@ -107,7 +107,7 @@ class InstallScriptTests(unittest.TestCase):
             self.assertTrue((memory_root / "MEMORY.md").is_file())
             self.assertTrue((memory_root / "PURSUITS.md").is_file())
             self.assertTrue((memory_root / ".runtime" / "install.stamp").is_file())
-            self.assertTrue((memory_root / "insight_logs").is_dir())
+            self.assertFalse((memory_root / "insight_logs").is_dir())
             self.assertFalse((memory_root / "PURSUIT_RULES.md").exists())
             self.assertFalse((memory_root / "AGENT_CORRECTION_MEMORY_RULES.md").exists())
 
@@ -423,7 +423,7 @@ class InstallScriptTests(unittest.TestCase):
                 path = memory_root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-            subprocess.run(["git", "add", "--", *semantic_files], cwd=memory_root, check=True)
+            subprocess.run(["git", "add", "-f", "--", *semantic_files], cwd=memory_root, check=True)
             subprocess.run(["git", "commit", "-q", "-m", "memory: custom semantic state"], cwd=memory_root, check=True)
             expected_head = self._git(memory_root, "rev-parse", "HEAD")
 
@@ -497,8 +497,6 @@ class InstallScriptTests(unittest.TestCase):
             "!shared_views/*/recipe.toml\n"
             "!shared_views/*/question.toml\n"
             "!shared_views/*/.gitignore\n"
-            "!insight_logs/\n"
-            "!insight_logs/*.md\n"
             "!learning/\n"
             "!learning/**\n",
         )

@@ -18,18 +18,12 @@ from typing import Any
 
 from .agent_cli import CliAgentExecutor, NO_SESSION_RIGHTMEMORY_SESSION_ID
 from .codex_sdk import CodexSdkRunner
-from .automatic_effects import (
-    advance_effect_watermark as _advance_effect_watermark,
-    apply_memory_operation_effect,
-    forget_memory_change_pressure_operation,
-    memory_change_pressure_points,
-)
-from .config import CURATION_PARENT_ROLE, CURATOR_ROLES, PrunerConfig, RuntimeConfig, load_config
+from .automatic_effects import PUBLISH_EFFECT, apply_memory_operation_effect
+from .config import CURATION_PARENT_ROLE, CURATOR_ROLES, RuntimeConfig, load_config
 from .debug import DebugTrace
 from .isolated_write import IsolatedWriteResult, IsolatedWriteSupervisor, MainMemoryDirtyError
 from .learning import DOMAIN_ROLES
 from .prompt import build_instructions
-from .prune import build_pruner_message, prune_due_status
 from .provider_sessions import ProviderSessionStore
 from .provider_threads import ProviderThreadStore
 from .retrieve_context import (
@@ -76,9 +70,7 @@ from .sync import (
 from .tools import MemoryTools
 
 
-AUTOMATIC_WRITE_ROLES = {"insight", "pruner", "update"} | CURATOR_ROLES
-CYCLE_ROLES = {"insight"}
-HISTORY_READ_ROLES = {"historian", "pruner"}
+AUTOMATIC_WRITE_ROLES = {"update"} | CURATOR_ROLES
 SYNC_TOOL_ROLES = {"sync-reconciler"}
 SYNC_DIRTY_STATUS = "dirty"
 SYNC_REPAIR_SESSION_ID = "runtime-sync-repair"
@@ -102,8 +94,6 @@ MODEL_REQUEST_LIMIT = 100
 THINK_START_TAG = "<think>"
 THINK_END_TAG = "</think>"
 STATE_EFFECT = "session-state"
-PRESSURE_EFFECT = "memory-pressure"
-PUBLISH_EFFECT = "file-view-publish"
 
 
 @dataclass(frozen=True)
@@ -521,66 +511,6 @@ class RightMemoryRuntime:
             self._trace("run_finished", output=output)
         return output
 
-    def run_cycle(
-        self,
-        session_id: str,
-        operator_hint: str | None = None,
-        *,
-        operation_id: str | None = None,
-    ) -> str:
-        if self.config.role not in CYCLE_ROLES:
-            raise ValueError("run_cycle requires the insight role")
-        hint = (operator_hint or "none").strip() or "none"
-        message = "\n".join(
-            (
-                "<rightmemory_cycle>",
-                f"role: {self.config.role}",
-                f"operator_hint: {hint}",
-                "</rightmemory_cycle>",
-            )
-        )
-        return self.run_session_turn(session_id, message, operation_id=operation_id)
-
-    def run_prune_turn(
-        self,
-        session_id: str,
-        pruner_config: PrunerConfig,
-        *,
-        operation_id: str | None = None,
-    ) -> str:
-        if self.config.role != "pruner":
-            raise ValueError("run_prune_turn requires pruner role")
-        if session_id == NO_SESSION_RIGHTMEMORY_SESSION_ID:
-            raise ValueError(f"session id is reserved for internal no-session turns: {session_id}")
-        with self._debug_trace(session_id) as trace:
-            self._trace(
-                "run_started",
-                message="prune generation check",
-                model_id=self._trace_model_id(),
-                api_base=self.config.api_base,
-            )
-            try:
-                isolate_write = self._should_isolate_write_turn()
-                if isolate_write:
-                    run_callback = lambda: self._run_prune_turn_isolated(
-                        session_id,
-                        pruner_config,
-                        operation_id=operation_id,
-                    )
-                else:
-                    run_callback = lambda: self._run_prune_turn_direct(session_id, pruner_config)
-                result, post_sync = self._run_locked_turn(run_callback, isolate_write=isolate_write)
-            except Exception as exc:
-                self._trace("run_failed", error_type=type(exc).__name__, error=str(exc))
-                raise
-            if post_sync is not None:
-                self._run_sync_reconciler(post_sync)
-            if not isolate_write:
-                self._publish_file_views_after_write()
-            output = self._result_output(result)
-            self._trace("run_finished", output=output)
-        return output
-
     def _run_session_embedding(
         self,
         session_id: str,
@@ -873,18 +803,6 @@ class RightMemoryRuntime:
         )
         return history
 
-    def _run_prune_turn_direct(self, session_id: str, pruner_config: PrunerConfig):
-        status = prune_due_status(
-            self.config.memory_root,
-            replace(pruner_config, memory_root=self.config.memory_root),
-        )
-        if not status.due:
-            return status.message
-        message = build_pruner_message(status)
-        if self.config.runtime_mode == "cli-agent":
-            return self._run_session_cli_agent(session_id, message)
-        return self._run_session_model(session_id, message)
-
     def _run_session_turn_isolated(
         self,
         session_id: str,
@@ -913,25 +831,6 @@ class RightMemoryRuntime:
             external_finalizer=external_finalizer,
         )
 
-    def _run_prune_turn_isolated(
-        self,
-        session_id: str,
-        pruner_config: PrunerConfig,
-        *,
-        operation_id: str | None = None,
-    ):
-        return self._run_isolated_operation(
-            session_id,
-            operation_id,
-            {"kind": "prune-turn"},
-            lambda worktree, state_root: self._run_prune_turn_in_worktree(
-                worktree,
-                state_root,
-                session_id,
-                pruner_config,
-            ),
-        )
-
     def _run_isolated_operation(
         self,
         session_id: str,
@@ -947,11 +846,6 @@ class RightMemoryRuntime:
             "role": self.config.role,
             "session_id": session_id,
         }
-        pressure_points = (
-            memory_change_pressure_points(self.config.memory_root)
-            if self.config.role == "update"
-            else None
-        )
         supervisor = IsolatedWriteSupervisor(self.config.memory_root, self.config.role)
         state = _IsolatedStateOverlay(
             self.config.state_root,
@@ -983,11 +877,9 @@ class RightMemoryRuntime:
                     run_in_worktree,
                     operation_id=clean_operation_id,
                     operation_input=operation_input,
-                    effects_for_outcome=lambda paths, commits: self._operation_effect_plan(
-                        session_id,
-                        paths,
-                        commits,
-                        pressure_points=pressure_points,
+                    effects=(
+                        OperationEffect(STATE_EFFECT, metadata={"session_id": session_id}),
+                        OperationEffect(PUBLISH_EFFECT),
                     ),
                     prepare_effects=self._prepare_operation_effects,
                     external_finalizer=external_finalizer,
@@ -1024,33 +916,6 @@ class RightMemoryRuntime:
             self._retry_pending_operation_effects(exclude=clean_operation_id)
         return result.output
 
-    def _operation_effect_plan(
-        self,
-        session_id: str,
-        changed_paths: tuple[str, ...],
-        commits_landed: int,
-        *,
-        pressure_points: float | None,
-    ) -> tuple[OperationEffect, ...]:
-        effects = [OperationEffect(STATE_EFFECT, metadata={"session_id": session_id})]
-        effects.append(OperationEffect(PUBLISH_EFFECT))
-        if (
-            self.config.role == "update"
-            and commits_landed
-            and _changed_memory_paths(changed_paths)
-        ):
-            if pressure_points is None:
-                raise RuntimeError("update pressure points were not prepared")
-            effects.append(
-                OperationEffect(
-                    PRESSURE_EFFECT,
-                    metadata={
-                        "insight_points": pressure_points,
-                    },
-                )
-            )
-        return tuple(effects)
-
     def _run_operation_effects(
         self,
         operation_id: str,
@@ -1076,14 +941,6 @@ class RightMemoryRuntime:
                     try:
                         self._apply_operation_effect(record, effect, state)
                         store.mark_effect(operation_id, effect.name, "done")
-                        if effect.name == PRESSURE_EFFECT:
-                            try:
-                                forget_memory_change_pressure_operation(
-                                    self.config.memory_root,
-                                    operation_id,
-                                )
-                            except Exception:
-                                pass
                     except Exception as exc:
                         try:
                             store.mark_effect(
@@ -1228,18 +1085,6 @@ class RightMemoryRuntime:
             state,
             exclude_effects={STATE_EFFECT},
         )
-
-    def _run_prune_turn_in_worktree(
-        self,
-        worktree: Path,
-        state_root: Path,
-        session_id: str,
-        pruner_config: PrunerConfig,
-    ):
-        status = prune_due_status(worktree, replace(pruner_config, memory_root=worktree))
-        if not status.due:
-            return status.message
-        return self._run_session_turn_in_worktree(worktree, state_root, session_id, build_pruner_message(status))
 
     def _run_session_turn_in_worktree(
         self,
@@ -1521,7 +1366,7 @@ class RightMemoryRuntime:
     def _memory_write_lock(self):
         # Curation leases protect the parent and each domain attempt. Distinct
         # domains can edit their assigned files in the shared candidate concurrently.
-        if self._is_curation_task or self.config.role in {"historian", "retrieve"}:
+        if self._is_curation_task or self.config.role == "retrieve":
             return nullcontext()
         return MemoryWriteLock(self.config.memory_root)
 
@@ -1803,13 +1648,12 @@ class RightMemoryRuntime:
                 self._agent_tool(self.tools.search_learning),
             ]
         role = self.config.role
-        tools = [self._agent_tool(self.tools.read_file)]
-        if role != "historian":
-            tools.extend([
-                self._agent_tool(self.tools.create_file),
-                self._agent_tool(self.tools.rename_file),
-                self._agent_tool(self.tools.delete_file),
-            ])
+        tools = [
+            self._agent_tool(self.tools.read_file),
+            self._agent_tool(self.tools.create_file),
+            self._agent_tool(self.tools.rename_file),
+            self._agent_tool(self.tools.delete_file),
+        ]
         if self._is_curation_task:
             tools.extend(self._curation_tools())
             if role != CURATION_PARENT_ROLE:
@@ -1821,13 +1665,8 @@ class RightMemoryRuntime:
             ])
             if self._curation_mode == "maintain":
                 tools.append(self._agent_tool(self.count_curation_tokens))
-        if role != "insight":
-            tools.append(self._agent_tool(self.tools.validate_memory))
-        if role in HISTORY_READ_ROLES:
-            tools.extend([self._agent_tool(self.tools.git_log), self._agent_tool(self.tools.git_show_file)])
+        tools.append(self._agent_tool(self.tools.validate_memory))
         tools.extend([self._agent_tool(self.tools.git_status), self._agent_tool(self.tools.git_diff)])
-        if role == "historian":
-            return tools
         tools.extend([self._agent_tool(self.tools.git_add), self._agent_tool(self.tools.git_commit)])
         if role == "sync-reconciler":
             tools.append(self._agent_tool(self.tools.git_discard))
@@ -2149,10 +1988,6 @@ def _write_state_json_file(data: dict[str, Any], destination: Path) -> None:
         tmp_path.unlink(missing_ok=True)
         raise
     _fsync_directory(destination.parent)
-
-
-def _changed_memory_paths(paths: tuple[str, ...]) -> bool:
-    return any(path == "MEMORY.md" or (path.startswith("MEMORY_") and path.endswith(".md")) for path in paths)
 
 
 def build_model(config: RuntimeConfig):

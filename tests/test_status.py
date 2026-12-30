@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import rightmemory.status as status_module
+from rightmemory.watch import ManagedWatchStatus
 from rightmemory.semantic_operation import OperationEffect, SemanticOperationStore
 from rightmemory.status import (
     DashboardStatus,
@@ -14,7 +15,6 @@ from rightmemory.status import (
     SyncStatus,
     collect_curation_section,
     collect_git_status,
-    collect_insight_section,
     collect_managed_watch_sections,
     collect_semantic_operation_section,
     collect_status,
@@ -282,27 +282,27 @@ class StatusDashboardTests(unittest.TestCase):
 
     def test_read_log_preview_prefers_recent_failure_line(self):
         with tempfile.TemporaryDirectory() as tempdir:
-            log = Path(tempdir) / "insight.log"
+            log = Path(tempdir) / "sync.log"
             log.write_text(
-                "[2026-05-29T08:00:00+00:00] rightmemory insight cycle\n"
+                "[2026-05-29T08:00:00+00:00] rightmemory sync cycle\n"
                 "ordinary success message\n"
-                "rightmemory insight cycle failed: RuntimeError: boom\n"
-                "rightmemory insight watch stopped\n",
+                "rightmemory sync cycle failed: RuntimeError: boom\n"
+                "rightmemory sync watch stopped\n",
                 encoding="utf-8",
             )
 
             preview = read_log_preview(log)
 
-        self.assertEqual(preview, "rightmemory insight cycle failed: RuntimeError: boom")
+        self.assertEqual(preview, "rightmemory sync cycle failed: RuntimeError: boom")
 
     def test_read_log_preview_ignores_old_failure_before_later_event(self):
         with tempfile.TemporaryDirectory() as tempdir:
-            log = Path(tempdir) / "insight.log"
+            log = Path(tempdir) / "sync.log"
             log.write_text(
-                "[2026-05-29T08:00:00+00:00] rightmemory insight cycle\n"
-                "rightmemory insight cycle failed: RuntimeError: old boom\n"
-                "[2026-05-29T09:00:00+00:00] rightmemory insight cycle\n"
-                "## Insight Cycle Complete\n"
+                "[2026-05-29T08:00:00+00:00] rightmemory sync cycle\n"
+                "rightmemory sync cycle failed: RuntimeError: old boom\n"
+                "[2026-05-29T09:00:00+00:00] rightmemory sync cycle\n"
+                "## Sync Cycle Complete\n"
                 "Validation: Passed\n"
                 "Commit: abc1234\n",
                 encoding="utf-8",
@@ -310,13 +310,13 @@ class StatusDashboardTests(unittest.TestCase):
 
             preview = read_log_preview(log)
 
-        self.assertEqual(preview, "## Insight Cycle Complete\nValidation: Passed\nCommit: abc1234")
+        self.assertEqual(preview, "## Sync Cycle Complete\nValidation: Passed\nCommit: abc1234")
 
     def test_read_log_preview_uses_bounded_tail(self):
         with tempfile.TemporaryDirectory() as tempdir:
-            log = Path(tempdir) / "pruner.log"
+            log = Path(tempdir) / "sync.log"
             log.write_text(
-                "rightmemory pruner check failed: ancient\n"
+                "rightmemory sync check failed: ancient\n"
                 + ("ordinary success message\n" * 4000)
                 + "latest success\n",
                 encoding="utf-8",
@@ -329,7 +329,7 @@ class StatusDashboardTests(unittest.TestCase):
 
     def test_read_log_preview_caps_long_preview(self):
         with tempfile.TemporaryDirectory() as tempdir:
-            log = Path(tempdir) / "pruner.log"
+            log = Path(tempdir) / "sync.log"
             log.write_text("x" * 400 + "\n", encoding="utf-8")
 
             preview = read_log_preview(log)
@@ -352,30 +352,18 @@ class StatusDashboardTests(unittest.TestCase):
             ),
             watches=[
                 SectionStatus(
-                    name="insight",
+                    name="sync",
                     state="running pid 123",
-                    log_path=".runtime/watch/insight.log",
+                    log_path=".runtime/watch/sync.log",
                     last="completed one cycle",
                 ),
-                SectionStatus(
-                    name="pruner",
-                    state="stopped",
-                    log_path=".runtime/watch/pruner.log",
-                    last="failed: boom",
-                    issue="pruner failed",
-                ),
             ],
-            insight=SectionStatus(
-                name="insight",
-                state="trigger progress",
-                detail="trigger: 88.0/150.0 points",
-            ),
             curation=SectionStatus(
                 name="update",
                 state="worker: idle",
                 detail="pending: 0 candidates across 0 sessions\nstate: .runtime/async/update",
             ),
-            issues=["pruner failed"],
+            issues=["sync failed"],
         )
 
         output = format_status_dashboard(dashboard)
@@ -388,12 +376,11 @@ class StatusDashboardTests(unittest.TestCase):
         self.assertIn("message: local memory is current", output)
         self.assertIn("files: MEMORY.md", output)
         self.assertIn("Managed Watches", output)
-        self.assertIn("insight: running pid 123", output)
-        self.assertIn("Insight", output)
+        self.assertIn("sync: running pid 123", output)
         self.assertIn("Curation", output)
         self.assertIn("state: .runtime/async/update", output)
         self.assertNotIn("log: .runtime/async/update", output)
-        self.assertIn("Recent Issues\n  pruner failed", output)
+        self.assertIn("Recent Issues\n  sync failed", output)
 
     def test_format_status_dashboard_marks_missing_logs(self):
         dashboard = DashboardStatus(
@@ -401,9 +388,9 @@ class StatusDashboardTests(unittest.TestCase):
             git=GitStatus(summary="clean on main @ abc1234"),
             watches=[
                 SectionStatus(
-                    name="pruner",
+                    name="sync",
                     state="stopped",
-                    log_path=".runtime/watch/pruner.log",
+                    log_path=".runtime/watch/sync.log",
                     log_missing=True,
                 ),
             ],
@@ -411,7 +398,7 @@ class StatusDashboardTests(unittest.TestCase):
 
         output = format_status_dashboard(dashboard)
 
-        self.assertIn("log: .runtime/watch/pruner.log (missing)", output)
+        self.assertIn("log: .runtime/watch/sync.log (missing)", output)
 
     def test_format_status_dashboard_renders_recovery_hints_for_known_issue_shapes(self):
         dashboard = DashboardStatus(
@@ -420,14 +407,12 @@ class StatusDashboardTests(unittest.TestCase):
             issues=[
                 "curation: provider error",
                 "git unavailable: not a git repository",
-                "pruner: stale pid 456",
-                "insight: running outside manager",
-                "pruner: status error: ValueError: bad state",
-                "pruner: rightmemory pruner check failed: RuntimeError: boom",
+                "sync: stale pid 456",
+                "sync: running outside manager",
+                "sync: watch status error: ValueError: bad state",
+                "sync: rightmemory sync check failed: RuntimeError: boom",
                 "sync config error: ValueError: bad sync config",
-                "insight trigger error: ValueError: insight trigger points must be a number",
                 "managed watches: status error: RuntimeError: collector failed",
-                "insight: status error: RuntimeError: collector failed",
             ],
         )
 
@@ -438,14 +423,12 @@ class StatusDashboardTests(unittest.TestCase):
             "curation: inspect `rightmemory curate status`; resume the indicated task or wake the configured worker",
             "git: inspect with `git status --short`; resolve local changes before automatic writes continue",
             "git: inspect the configured memory root and repair Git before retrying",
-            "pruner: run `rightmemory watch restart pruner`",
-            "insight: stop the foreground process directly, then run `rightmemory watch start insight`",
-            "pruner: rerun `rightmemory status`; inspect watch state if it persists",
-            "pruner: inspect the shown log path, then run `rightmemory watch restart pruner` when appropriate",
+            "sync: run `rightmemory watch restart sync`",
+            "sync: stop the foreground process directly, then run `rightmemory watch start sync`",
+            "sync: rerun `rightmemory status`; inspect watch state if it persists",
+            "sync: inspect the shown log path, then run `rightmemory watch restart sync` when appropriate",
             "sync: fix `rightmemory.toml`, then rerun `rightmemory status`",
-            "insight: inspect `.runtime/insight/trigger-state.json`",
             "managed watches: rerun `rightmemory status`; inspect watch state if it persists",
-            "insight: rerun `rightmemory status`; inspect insight state if it persists",
         ]
         for hint in expected_hints:
             self.assertIn(f"  {hint}", output)
@@ -465,126 +448,70 @@ class StatusDashboardTests(unittest.TestCase):
     def test_collect_managed_watches_keeps_sync_watcher_state_and_log_preview(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            log = root / ".runtime" / "watch" / "insight.log"
+            log = root / ".runtime" / "watch" / "sync.log"
             log.parent.mkdir(parents=True)
             log.write_text("completed one cycle\n", encoding="utf-8")
-            statuses = {
-                name: type("WatchStatus", (), {
-                    "name": name,
-                    "state": "stale" if name == "pruner" else "running" if name == "insight" else "stopped",
-                    "pid": 456 if name == "pruner" else 123 if name == "insight" else None,
-                    "log_path": root / ".runtime" / "watch" / f"{name}.log",
-                })()
-                for name in ("pruner", "insight", "sync")
-            }
-
             watches, issues = collect_managed_watch_sections(
                 root,
-                watch_status_reader=lambda memory_root, name: statuses[name],
+                watch_status_reader=lambda _, name: ManagedWatchStatus(name, "running", 123, log),
             )
 
-        self.assertEqual([watch.name for watch in watches], ["pruner", "insight", "sync"])
-        insight = next(watch for watch in watches if watch.name == "insight")
-        self.assertEqual(insight.state, "running pid 123")
-        self.assertEqual(insight.last, "completed one cycle")
-        self.assertEqual(next(watch.state for watch in watches if watch.name == "pruner"), "stale pid 456")
-        self.assertEqual(next(watch.state for watch in watches if watch.name == "sync"), "stopped")
-        self.assertIn("pruner: stale pid 456", issues)
+        self.assertEqual([watch.name for watch in watches], ["sync"])
+        [sync] = watches
+        self.assertEqual(sync.state, "running pid 123")
+        self.assertEqual(sync.last, "completed one cycle")
+        self.assertEqual(issues, [])
 
     def test_collect_managed_watches_surfaces_failure_preview_as_issue(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            log = root / ".runtime" / "watch" / "pruner.log"
+            log = root / ".runtime" / "watch" / "sync.log"
             log.parent.mkdir(parents=True)
-            log.write_text("rightmemory pruner check failed: RuntimeError: boom\n", encoding="utf-8")
-
-            statuses = {}
-            for name in ("pruner", "insight", "sync"):
-                statuses[name] = type(
-                    "WatchStatus",
-                    (),
-                    {
-                        "name": name,
-                        "state": "stopped",
-                        "pid": None,
-                        "log_path": root / ".runtime" / "watch" / f"{name}.log",
-                    },
-                )()
-            statuses["pruner"].log_path = log
+            log.write_text("rightmemory sync check failed: RuntimeError: boom\n", encoding="utf-8")
 
             watches, issues = collect_managed_watch_sections(
                 root,
-                watch_status_reader=lambda memory_root, name: statuses[name],
+                watch_status_reader=lambda _, name: ManagedWatchStatus(name, "stopped", None, log),
             )
 
-        pruner = next(watch for watch in watches if watch.name == "pruner")
-        insight = next(watch for watch in watches if watch.name == "insight")
-        self.assertEqual(pruner.last, "rightmemory pruner check failed: RuntimeError: boom")
-        self.assertIn("pruner: rightmemory pruner check failed: RuntimeError: boom", issues)
-        self.assertTrue(insight.log_missing)
+        [sync] = watches
+        self.assertEqual(sync.last, "rightmemory sync check failed: RuntimeError: boom")
+        self.assertIn("sync: rightmemory sync check failed: RuntimeError: boom", issues)
 
     def test_collect_managed_watches_does_not_surface_zero_failed_counter_as_issue(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            log = root / ".runtime" / "watch" / "pruner.log"
+            log = root / ".runtime" / "watch" / "sync.log"
             log.parent.mkdir(parents=True)
             log.write_text(
-                "[2026-05-29T15:00:00+00:00] rightmemory pruner scan\n"
+                "[2026-05-29T15:00:00+00:00] rightmemory sync scan\n"
                 "processed: 0\n"
                 "retried: 0\n"
                 "failed: 0\n",
                 encoding="utf-8",
             )
-            statuses = {}
-            for name in ("pruner", "insight", "sync"):
-                statuses[name] = type(
-                    "WatchStatus",
-                    (),
-                    {
-                        "name": name,
-                        "state": "running" if name == "pruner" else "stopped",
-                        "pid": 123 if name == "pruner" else None,
-                        "log_path": root / ".runtime" / "watch" / f"{name}.log",
-                    },
-                )()
-            statuses["pruner"].log_path = log
-
             watches, issues = collect_managed_watch_sections(
                 root,
-                watch_status_reader=lambda memory_root, name: statuses[name],
+                watch_status_reader=lambda _, name: ManagedWatchStatus(name, "running", 123, log),
             )
 
-        pruner = next(watch for watch in watches if watch.name == "pruner")
-        self.assertIn("failed: 0", pruner.last)
-        self.assertNotIn("pruner: failed: 0", issues)
+        [sync] = watches
+        self.assertIn("failed: 0", sync.last)
+        self.assertNotIn("sync: failed: 0", issues)
 
     def test_collect_managed_watches_does_not_surface_graceful_stop_notice_as_issue(self):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
-            log = root / ".runtime" / "watch" / "insight.log"
+            log = root / ".runtime" / "watch" / "sync.log"
             log.parent.mkdir(parents=True)
-            log.write_text("rightmemory insight watch stopping after current work\n", encoding="utf-8")
-            statuses = {}
-            for name in ("pruner", "insight", "sync"):
-                statuses[name] = type(
-                    "WatchStatus",
-                    (),
-                    {
-                        "name": name,
-                        "state": "stopped",
-                        "pid": None,
-                        "log_path": root / ".runtime" / "watch" / f"{name}.log",
-                    },
-                )()
-            statuses["insight"].log_path = log
-
+            log.write_text("rightmemory sync watch stopping after current work\n", encoding="utf-8")
             watches, issues = collect_managed_watch_sections(
                 root,
-                watch_status_reader=lambda memory_root, name: statuses[name],
+                watch_status_reader=lambda _, name: ManagedWatchStatus(name, "stopped", None, log),
             )
 
-        insight = next(watch for watch in watches if watch.name == "insight")
-        self.assertEqual(insight.last, "rightmemory insight watch stopping after current work")
+        [sync] = watches
+        self.assertEqual(sync.last, "rightmemory sync watch stopping after current work")
         self.assertEqual(issues, [])
 
     def test_collect_managed_watches_ignores_retired_cleanup_records(self):
@@ -615,63 +542,11 @@ class StatusDashboardTests(unittest.TestCase):
 
             self.assertEqual(
                 [watch.name for watch in watches],
-                ["pruner", "insight", "sync"],
+                ["sync"],
             )
             self.assertEqual(issues, [])
-            self.assertFalse((watch_dir / "pruner.lock").exists())
-            self.assertFalse((watch_dir / "insight.lock").exists())
+            self.assertFalse((watch_dir / "sync.lock").exists())
             self.assertFalse((watch_dir / "agent-cli-cleanup.lock").exists())
-
-    def test_collect_insight_section_reports_trigger_progress(self):
-        state = type(
-            "InsightState",
-            (),
-            {
-                "points": 88.0,
-                "updated_at": "2026-05-30T08:00:00+00:00",
-                "last_successful_insight_at": "2026-05-29T08:00:00+00:00",
-                "last_successful_insight_result": "artifact",
-                "last_recovery_at": None,
-            },
-        )()
-        config = type("InsightConfig", (), {"trigger_points": 150.0, "check_interval_seconds": 3000})()
-
-        section = collect_insight_section(
-            Path("/memory/root"),
-            trigger_reader=lambda memory_root: state,
-            config_loader=lambda: config,
-        )
-
-        self.assertEqual(section.name, "insight")
-        self.assertEqual(section.state, "trigger progress")
-        self.assertIn("trigger: 88.0/150.0 points", section.detail)
-        self.assertIn("check interval: 3000 seconds", section.detail)
-        self.assertIn("last result: artifact", section.detail)
-
-    def test_collect_insight_section_reads_noop_last_result(self):
-        with tempfile.TemporaryDirectory() as tempdir:
-            root = Path(tempdir)
-            trigger_path = root / ".runtime" / "insight" / "trigger-state.json"
-            trigger_path.parent.mkdir(parents=True)
-            trigger_path.write_text(
-                json.dumps(
-                    {
-                        "points": 0.0,
-                        "updated_at": "2026-05-30T08:00:00+00:00",
-                        "last_successful_insight_at": "2026-05-30T08:00:00+00:00",
-                        "last_successful_insight_result": "noop",
-                        "last_recovery_at": None,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            config = type("InsightConfig", (), {"trigger_points": 150.0, "check_interval_seconds": 3000})()
-
-            section = collect_insight_section(root, config_loader=lambda: config)
-
-        self.assertEqual(section.last, "2026-05-30T08:00:00+00:00")
-        self.assertIn("last result: noop", section.detail)
-
 
     def test_collect_status_aggregates_sections_and_issues(self):
         with tempfile.TemporaryDirectory() as tempdir:
@@ -692,23 +567,16 @@ class StatusDashboardTests(unittest.TestCase):
                     behind=0,
                 ),
                 watch_collector=lambda memory_root: (
-                    [SectionStatus(name="pruner", state="stale pid 42", issue="pruner: stale pid 42")],
-                    ["pruner: stale pid 42"],
-                ),
-                insight_collector=lambda memory_root: SectionStatus(
-                    name="insight",
-                    state="trigger progress",
-                    detail="trigger: 2.0/150.0 points",
+                    [SectionStatus(name="sync", state="stale pid 42", issue="sync: stale pid 42")],
+                    ["sync: stale pid 42"],
                 ),
             )
 
         self.assertEqual(dashboard.root, root)
         self.assertEqual(dashboard.sync.upstream, "origin/main")
         self.assertEqual(len(dashboard.watches), 1)
-        self.assertEqual(dashboard.insight.name, "insight")
         self.assertEqual(dashboard.curation.name, "curation")
-        self.assertIn("pruner: stale pid 42", dashboard.issues)
-
+        self.assertIn("sync: stale pid 42", dashboard.issues)
 
     def test_collect_status_does_not_create_runtime_state_or_run_network_git_commands(self):
         with tempfile.TemporaryDirectory() as tempdir:
@@ -722,9 +590,7 @@ class StatusDashboardTests(unittest.TestCase):
             with patch("rightmemory.status._run_git", wraps=status_module._run_git) as run_git:
                 status = collect_status(
                     root,
-                    sync_collector=None,
                     watch_collector=lambda memory_root: ([], []),
-                    insight_collector=lambda memory_root: SectionStatus(name="insight", state="idle"),
                 )
 
             after = sorted(path.relative_to(root) for path in root.rglob("*"))

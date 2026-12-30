@@ -384,7 +384,6 @@ def _append_check(checks: list[DoctorCheck], name: str, failures: list[str], ok_
 
 def _seed_memory_root(memory_root: Path, retrieve_token: str) -> None:
     memory_root.mkdir(parents=True)
-    (memory_root / "insight_logs").mkdir()
     (memory_root / "MEMORY.md").write_text(
         "# RightMemory Doctor {#rightmemory-doctor}\n\n"
         "## Retrieve Verification {#doctor-retrieve-token}\n\n"

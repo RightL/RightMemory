@@ -21,13 +21,11 @@ from .provider_sessions import ProviderSessionRecord, ProviderSessionStore
 from .provider_threads import ProviderThreadLease, ProviderThreadStore
 
 
-READ_ROLES = {"historian", "retrieve"}
+READ_ROLES = {"retrieve"}
 WRITE_ROLES = {
     CURATION_PARENT_ROLE,
     "guidance-curator",
     "skills-curator",
-    "insight",
-    "pruner",
     "shared-view-builder",
     "sync-reconciler",
     "update",

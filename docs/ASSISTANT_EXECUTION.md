@@ -126,4 +126,4 @@ rightmemory assistant --root /absolute/memory-root mcp --transport stdio
 
 Keep the shared assistant skill active with this transport. It wraps the parent and domain worker controls and retains readiness and active-task notices for native delegation. The count tool takes a domain and an optional task ID. Maintenance completion checks the [retained-text limit](../README.md#curation-execution-and-recovery) for each selected domain. Ordinary `rightmemory mcp` exposes retrieval and submission. Manual configured execution and the maintenance skills use the CLI. See [MCP](MCP.md).
 
-Native execution covers retrieval and all three curation domains. Internal model history, incremental retrieval caching, Insight, and Pruner remain capabilities of the configured runtime; native task preparation does not claim those behaviors.
+Native execution covers retrieval and all three curation domains. The configured runtime manages its own model history and incremental retrieval cache.

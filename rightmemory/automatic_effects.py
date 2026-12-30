@@ -6,8 +6,6 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
-from .config import load_insight_watch_config
-from .insight_trigger import InsightTriggerStore
 from .semantic_operation import FINAL_PHASES, OperationEffect, SemanticOperationRecord, SemanticOperationStore
 from .session import _ensure_durable_directory, _fsync_directory
 from .shared_view_files import (
@@ -15,44 +13,7 @@ from .shared_view_files import (
 )
 
 
-PRESSURE_EFFECT = "memory-pressure"
 PUBLISH_EFFECT = "file-view-publish"
-
-
-def memory_change_pressure_points(memory_root: Path) -> float:
-    root = Path(memory_root)
-    insight = load_insight_watch_config(memory_root=root)
-    return insight.update_candidate_points
-
-
-def record_memory_change_pressure_once(
-    memory_root: Path,
-    operation_id: str,
-    *,
-    insight_points: float,
-) -> None:
-    """Increment Insight pressure once for a completed semantic operation."""
-    root = Path(memory_root)
-    InsightTriggerStore(root).increment_once(operation_id, insight_points)
-
-
-def forget_memory_change_pressure_operation(memory_root: Path, operation_id: str) -> None:
-    root = Path(memory_root)
-    InsightTriggerStore(root).forget_operation(operation_id)
-
-
-def memory_operation_effects(
-    memory_root: Path, changed_paths: tuple[str, ...], commits: int,
-) -> tuple[OperationEffect, ...]:
-    effects = [OperationEffect(PUBLISH_EFFECT)]
-    if commits and any(
-        path == "MEMORY.md" or (path.startswith("MEMORY_") and path.endswith(".md"))
-        for path in changed_paths
-    ):
-        effects.append(OperationEffect(
-            PRESSURE_EFFECT, metadata={"insight_points": memory_change_pressure_points(memory_root)},
-        ))
-    return tuple(effects)
 
 
 def prepare_memory_operation_effects(memory_root: Path, operation_id: str, source_root: Path) -> None:
@@ -64,12 +25,6 @@ def apply_memory_operation_effect(
     memory_root: Path, record: SemanticOperationRecord, effect: OperationEffect,
 ) -> None:
     root = Path(memory_root)
-    if effect.name == PRESSURE_EFFECT:
-        points = effect.metadata.get("insight_points")
-        if not isinstance(points, (int, float)) or isinstance(points, bool) or points <= 0:
-            raise ValueError("memory-pressure effect requires positive point values")
-        record_memory_change_pressure_once(root, record.operation_id, insight_points=float(points))
-        return
     if effect.name != PUBLISH_EFFECT:
         raise ValueError(f"unknown memory operation effect: {effect.name}")
     if record.outcome is None or record.phase not in FINAL_PHASES:
@@ -103,16 +58,10 @@ def replay_memory_operation_effects(memory_root: Path, operation_id: str) -> lis
             except Exception as exc:
                 store.mark_effect(operation_id, effect.name, "failed", error=f"{type(exc).__name__}: {exc}")
                 continue
-            if effect.name == PRESSURE_EFFECT:
-                try:
-                    forget_memory_change_pressure_operation(memory_root, operation_id)
-                except (OSError, ValueError, RuntimeError):
-                    pass
-            if effect.name == PUBLISH_EFFECT:
-                try:
-                    store.clear_effect_state(operation_id, PUBLISH_EFFECT)
-                except (OSError, ValueError, RuntimeError):
-                    pass
+            try:
+                store.clear_effect_state(operation_id, PUBLISH_EFFECT)
+            except (OSError, ValueError, RuntimeError):
+                pass
         latest = store.read(operation_id)
         if latest is None:
             raise FileNotFoundError(f"semantic operation disappeared: {operation_id}")

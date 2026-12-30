@@ -19,6 +19,20 @@ Pursuit remains the user's direction map. Root `corrections.md` remains feedback
 
 ## What Changed
 
+Insight, Pruner and Historian have been retired. Before upgrading, stop any
+running `insight` and `pruner` watchers using the previous installation and
+finish pending work. Remove their scheduled commands and the `[insight]`,
+`[pruner]` and `[historian]` tables, including subtables, from each affected
+configuration. The installer leaves existing configuration untouched and
+rejects unsupported keys.
+
+`watch start` now manages only optional sync. Maintain handles cleanup,
+without a commit-count trigger or revival checkpoints. Weekly maintenance
+remains opt-in. The old `insight_logs/` files and Git history stay on disk.
+Open those files directly or ask your agent to inspect Git for past decisions.
+The `insight`, `prune` and `history` commands and the Insights web panel and
+API have been removed. Curation's search of processed evidence is unchanged.
+
 Retrieve and maintenance counts now skip complete [starter example blocks](../README.md#starter-examples).
 Check any real entries you added inside the markers, especially Focus entries in
 an older `PURSUITS.md`. Move those entries outside the block to make them
@@ -82,7 +96,7 @@ Ordinary MCP submission now returns empty success after local capture and worker
 
 Older installations may have `AGENT_GUIDANCE_INBOX.md`, a separate `update_queue/`, immutable `update_records/`, or local async outboxes. These are no longer read, processed, or synchronized as active product state. Inspect their actual value and unfinished work before retiring them. Finish work with the old executor when practical, or preserve useful evidence and submit it through the current interface during the requested cleanup. Do not manufacture current processing receipts to make old state look completed.
 
-Review/Reviewer and Dreamer execution, and the separate asynchronous Update worker, are removed. Stop the old background processes before replacing that installation. Remove obsolete `[review]`, `[reviewer]`, `[dreamer]`, `[update.async]`, and `insight.watch.review_session_points` settings while preserving unrelated configuration. Current validation reports incompatible state; it does not recognize or convert historical `Next` fields or old evidence formats.
+Review/Reviewer and Dreamer execution, and the separate asynchronous Update worker, are removed. Stop the old background processes before replacing that installation. Remove obsolete `[review]`, `[reviewer]`, `[dreamer]`, and `[update.async]` settings while preserving unrelated configuration. Current validation reports incompatible state; it does not recognize or convert historical `Next` fields or old evidence formats.
 
 Pursuit graph-node bullets with an arrowed edge list are no longer accepted as map leaves. During requested cleanup, represent a retained direction as a heading or keep contextual material as ordinary Markdown, preserving meaningful ids and references. Ordinary lists, plain grouping headings, and standalone Focus references remain supported. Validation reports incompatible lines without converting or deleting them; Memory nodes and imported Memory graphs keep their current syntax.
 

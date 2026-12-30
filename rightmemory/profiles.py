@@ -204,7 +204,6 @@ def initialize_root_documents(root: Path) -> None:
 def initialize_memory_root(memory_root: Path, *, source_root: Path) -> None:
     root = Path(memory_root).expanduser()
     root.mkdir(parents=True, exist_ok=True)
-    (root / "insight_logs").mkdir(exist_ok=True)
     initialize_root_documents(root)
     _ensure_memory_gitignore(root)
     _ensure_runtime_gitignore(root / ".runtime")
@@ -219,7 +218,7 @@ def _looks_like_memory_root(path: Path) -> bool:
     return all(
         (path / name).is_file() and not (path / name).is_symlink()
         for name in required
-    ) and (path / "insight_logs").is_dir()
+    )
 
 
 def _normalize_profile_root(path: str | Path, *, base: Path | None = None) -> Path:
@@ -257,12 +256,10 @@ def _ensure_initial_memory_commit(root: Path) -> None:
     )
     if (root / "corrections.md").is_file():
         memory_files.append("corrections.md")
-    insight_files = [path.relative_to(root).as_posix() for path in sorted((root / "insight_logs").glob("*.md"))]
-    staged = [*memory_files, *insight_files]
-    _git(root, "add", "--", *staged)
+    _git(root, "add", "--", *memory_files)
     if _git(root, "diff", "--cached", "--quiet", check=False).returncode == 0:
         return
-    _git(root, "commit", "-q", "-m", "memory: initial baseline", "--", *staged)
+    _git(root, "commit", "-q", "-m", "memory: initial baseline", "--", *memory_files)
 
 
 def _seed_profile_config(*, source_root: Path, target_root: Path) -> None:
@@ -316,7 +313,7 @@ def _profile_seed_config(raw: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(section, dict):
             continue
         copied: dict[str, Any] = {}
-        for key in ("model", "agent_cli", "watch", "generation_commits", "revival_grace_checkpoints"):
+        for key in ("model", "agent_cli"):
             value = section.get(key)
             if value is not None:
                 copied[key] = value

@@ -7,14 +7,12 @@ import math
 import os
 import secrets
 import signal
-import subprocess
 import sys
 import time
 import webbrowser
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
-from hashlib import sha256
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,15 +23,12 @@ from .config import (
     ROLES,
     default_memory_root,
     load_config,
-    load_insight_watch_config,
-    load_pruner_config,
     load_sync_config,
 )
 from .doctor import format_doctor_report, run_agent_cli_doctor
 from .hub.app import create_hub_app
 from .hub.client import HubClientError
 from .hub.store import DEFAULT_PUBLIC_BASE_URL, HubStore
-from .insight_trigger import InsightTriggerStore
 from .profiles import (
     ProfileError,
     create_profile,
@@ -70,7 +65,6 @@ from .share_results import format_share_operation_result
 from .shares import approve_share, create_share, join_share, list_shares, publish_share, revise_share, share_status
 from .status import collect_status, format_status_dashboard
 from .sync import SyncManager
-from .tools import MemoryTools
 from .watch import (
     MANAGED_WATCH_TARGETS,
     WATCH_HANDOFF_PID_ENV,
@@ -83,7 +77,6 @@ from .watch import (
     start_managed_watch,
     stop_managed_watch,
 )
-from .watch_operation import WatchOperationStore
 from .web.process import (
     format_stop_result as format_web_stop_result,
     format_web_status,
@@ -92,18 +85,10 @@ from .web.process import (
     web_service_status,
 )
 
-DEFAULT_INSIGHT_WATCH_RETRY_SECONDS = 60
-DEFAULT_PRUNER_WATCH_INTERVAL_SECONDS = 2 * 60 * 60
-DEFAULT_PRUNER_WATCH_RETRY_SECONDS = 60
 DEFAULT_SYNC_WATCH_INTERVAL_SECONDS = 60 * 60
 DEFAULT_WATCH_MAX_CONSECUTIVE_FAILURES = 3
 DEFAULT_HUB_ROOT = Path("rightmemory-hub")
 WATCH_REFRESH_POLL_SECONDS = 5
-INSIGHT_WATCH_SESSION_ID = "insight-watch"
-_INSIGHT_WATCH_SKIPPED = "skipped"
-_INSIGHT_WATCH_SUCCEEDED = "succeeded"
-_INSIGHT_WATCH_FAILED = "failed"
-PRUNER_WATCH_SESSION_ID = "pruner-watch"
 
 
 def _watch_failure_limit_reached(label: str, failures: int) -> bool:
@@ -172,10 +157,6 @@ def main(argv: list[str] | None = None) -> int:
         return _agent_corrections_main(argv[1:], memory_root)
     if argv and argv[0] == "status":
         return _status_main(argv[1:], memory_root)
-    if argv and argv[0] == "prune":
-        return _prune_main(argv[1:], memory_root)
-    if argv and argv[0] == "history":
-        return _history_main(argv[1:], memory_root)
 
     parser = _top_level_parser()
 
@@ -191,15 +172,6 @@ def main(argv: list[str] | None = None) -> int:
     if remaining and remaining[0] == "daemon" and _is_help_request(remaining[1:]):
         _daemon_parser(args.role).parse_args(remaining[1:])
         return 0
-    if remaining and remaining[0] == "watch":
-        if args.role == "insight":
-            if _is_help_request(remaining[1:]):
-                _insight_watch_parser().parse_args(remaining[1:])
-                return 0
-            watch_args = _insight_watch_parser().parse_args(remaining[1:])
-            return _insight_watch(watch_args.interval, watch_args.session, memory_root)
-        raise ValueError("watch is supported for the insight role")
-
     config = load_config(args.role, memory_root=memory_root)
     runtime = RightMemoryRuntime(config)
     try:
@@ -984,15 +956,11 @@ def _watch_start(target: str, memory_root: Path) -> int:
     failed = False
     for name in _watch_targets(target):
         try:
-            if name == "sync":
-                sync_config = load_sync_config(memory_root=memory_root)
-                if not sync_config.enabled:
-                    print("sync: disabled")
-                    continue
-                target_root = sync_config.memory_root
-            else:
-                config = load_config(_watch_role(name), memory_root=memory_root)
-                target_root = config.memory_root
+            sync_config = load_sync_config(memory_root=memory_root)
+            if not sync_config.enabled:
+                print("sync: disabled")
+                continue
+            target_root = sync_config.memory_root
             status = start_managed_watch(target_root, name, sys.executable)
             print(_format_watch_status(status))
         except Exception as exc:
@@ -1028,14 +996,6 @@ def _watch_targets(target: str) -> list[str]:
         joined = ", ".join(("all", *MANAGED_WATCH_TARGETS))
         raise ValueError(f"watch target must be one of: {joined}")
     return [target]
-
-
-def _watch_role(name: str) -> str:
-    if name == "pruner":
-        return "pruner"
-    if name == "insight":
-        return "insight"
-    raise ValueError(f"unknown watch target: {name}")
 
 
 def _format_watch_status(status: ManagedWatchStatus) -> str:
@@ -1075,22 +1035,6 @@ def _daemon_parser(role: str) -> argparse.ArgumentParser:
     return parser
 
 
-def _insight_watch_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="rightmemory insight watch")
-    parser.add_argument(
-        "--interval",
-        type=int,
-        default=None,
-        help="override trigger check interval in seconds",
-    )
-    parser.add_argument(
-        "--session",
-        default=INSIGHT_WATCH_SESSION_ID,
-        help="persist insight message history under this session id",
-    )
-    return parser
-
-
 def _turn_parser(role: str) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"rightmemory {role}")
     parser.add_argument("--session", required=True, help="keep this backend's session state under this session id")
@@ -1104,35 +1048,6 @@ def _turn_parser(role: str) -> argparse.ArgumentParser:
             ),
         )
     parser.add_argument("message", nargs=argparse.REMAINDER)
-    return parser
-
-
-def _prune_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="rightmemory prune",
-        epilog="Use `rightmemory prune watch` to run periodic prune generation checks.",
-    )
-    parser.add_argument(
-        "--session",
-        default="pruner",
-        help="persist pruner message history under this session id",
-    )
-    return parser
-
-
-def _prune_watch_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="rightmemory prune watch")
-    parser.add_argument(
-        "--interval",
-        type=int,
-        default=DEFAULT_PRUNER_WATCH_INTERVAL_SECONDS,
-        help="seconds between prune generation checks",
-    )
-    parser.add_argument(
-        "--session",
-        default=PRUNER_WATCH_SESSION_ID,
-        help="persist pruner message history under this session id",
-    )
     return parser
 
 
@@ -1192,27 +1107,6 @@ def _validate_main(argv: list[str], profile_name: str | None) -> int:
     return 0 if result.ok else 1
 
 
-def _prune_main(argv: list[str], memory_root: Path) -> int:
-    if argv and argv[0] == "watch":
-        if _is_help_request(argv[1:]):
-            _prune_watch_parser().parse_args(argv[1:])
-            return 0
-        watch_args = _prune_watch_parser().parse_args(argv[1:])
-        return _prune_watch(watch_args.interval, watch_args.session, memory_root)
-    args = _prune_parser().parse_args(argv)
-    print(_run_prune_cycle(args.session, memory_root=memory_root))
-    return 0
-
-
-def _history_main(argv: list[str], memory_root: Path) -> int:
-    args = _turn_parser("history").parse_args(argv)
-    runtime = RightMemoryRuntime(load_config("historian", memory_root=memory_root))
-    try:
-        return _session_turn(runtime, args.session, args.message)
-    finally:
-        runtime.cleanup()
-
-
 def _sync_main(argv: list[str], memory_root: Path) -> int:
     if argv == ["_deferred"]:
         return _sync_deferred(memory_root)
@@ -1243,193 +1137,6 @@ def _doctor_main(argv: list[str], memory_root: Path) -> int:
         print(format_doctor_report(checks))
         return 0 if all(check.ok for check in checks) else 1
     raise ValueError(f"unknown doctor command: {args.command}")
-
-
-def _run_insight_cycle(
-    session_id: str,
-    insight_config: Any | None = None,
-    memory_root: Path | None = None,
-    operation_id: str | None = None,
-) -> str:
-    config = insight_config if insight_config is not None else load_config("insight", memory_root=memory_root)
-    runtime = RightMemoryRuntime(config)
-    try:
-        if operation_id is None:
-            return runtime.run_cycle(session_id)
-        return runtime.run_cycle(session_id, operation_id=operation_id)
-    finally:
-        runtime.cleanup()
-
-
-def _insight_watch_once(watch_config: Any, session_id: str, run_cycle: Callable[[str, str], str]) -> str:
-    store = InsightTriggerStore(watch_config.memory_root)
-    operation_id = store.claim_operation(watch_config.trigger_points)
-    if operation_id is None:
-        return _INSIGHT_WATCH_SKIPPED
-
-    before_logs = _insight_log_fingerprints(watch_config.memory_root)
-    timestamp = datetime.now(UTC).isoformat()
-    print(f"[{timestamp}] rightmemory insight cycle", flush=True)
-    try:
-        output = run_cycle(session_id, operation_id)
-    except Exception as exc:
-        print(f"rightmemory insight cycle failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        return _INSIGHT_WATCH_FAILED
-
-    print(output, flush=True)
-    record = SemanticOperationStore(watch_config.memory_root).read(operation_id)
-    if record is not None and record.phase in FINAL_PHASES and record.outcome is not None:
-        result = (
-            "artifact"
-            if any(path.startswith("insight_logs/") for path in record.outcome.changed_paths)
-            else "noop"
-        )
-    else:
-        result = "artifact" if _insight_log_fingerprints(watch_config.memory_root) != before_logs else "noop"
-    store.complete_operation(operation_id, watch_config.trigger_points, result=result)
-    return _INSIGHT_WATCH_SUCCEEDED
-
-
-def _insight_log_fingerprints(memory_root: Path) -> dict[str, str]:
-    root = Path(memory_root)
-    fingerprints: dict[str, str] = {}
-    for path in sorted((root / "insight_logs").glob("*.md")):
-        if not path.is_file():
-            continue
-        relative_path = path.relative_to(root).as_posix()
-        fingerprints[relative_path] = sha256(path.read_bytes()).hexdigest()
-    return fingerprints
-
-
-def _insight_watch(interval: int | None, session_id: str, memory_root: Path) -> int:
-    if interval is not None and interval < 1:
-        raise ValueError("--interval must be a positive integer")
-    watch_config = load_insight_watch_config(memory_root=memory_root)
-    if interval is not None:
-        watch_config = replace(watch_config, check_interval_seconds=interval)
-    insight_config = load_config("insight", memory_root=memory_root)
-    refresh = InstallStamp(watch_config.memory_root)
-    consecutive_failures = 0
-    exit_code = 0
-    try:
-        with _watch_stop_signal("insight", watch_config.memory_root) as stop, WatchLock(
-            watch_config.memory_root, "insight"
-        ):
-            next_config: Any | None = insight_config
-            while not stop.requested:
-                _reexec_if_install_changed(refresh, stop)
-
-                def run_cycle(current_session_id: str, current_operation_id: str) -> str:
-                    nonlocal next_config
-                    if next_config is None:
-                        return _run_insight_cycle(
-                            current_session_id,
-                            memory_root=memory_root,
-                            operation_id=current_operation_id,
-                        )
-                    output = _run_insight_cycle(
-                        current_session_id,
-                        next_config,
-                        operation_id=current_operation_id,
-                    )
-                    next_config = None
-                    return output
-
-                status = _insight_watch_once(watch_config, session_id, run_cycle)
-                _reexec_if_install_changed(refresh, stop)
-                if status == _INSIGHT_WATCH_SKIPPED:
-                    consecutive_failures = 0
-                    if not _sleep_with_refresh_check(watch_config.check_interval_seconds, refresh, stop):
-                        break
-                elif status == _INSIGHT_WATCH_FAILED:
-                    consecutive_failures += 1
-                    if _watch_failure_limit_reached("insight", consecutive_failures):
-                        exit_code = 1
-                        break
-                    retry_seconds = min(watch_config.check_interval_seconds, DEFAULT_INSIGHT_WATCH_RETRY_SECONDS)
-                    if not _sleep_with_refresh_check(retry_seconds, refresh, stop):
-                        break
-                else:
-                    consecutive_failures = 0
-        print("rightmemory insight watch stopped", file=sys.stderr)
-        return exit_code
-    except KeyboardInterrupt:
-        print("rightmemory insight watch stopped", file=sys.stderr)
-        return 130
-
-
-def _run_prune_cycle(
-    session_id: str,
-    pruner_config: Any | None = None,
-    runtime_config: Any | None = None,
-    memory_root: Path | None = None,
-    operation_id: str | None = None,
-) -> str:
-    config = pruner_config if pruner_config is not None else load_pruner_config(memory_root=memory_root)
-    runtime = RightMemoryRuntime(
-        runtime_config if runtime_config is not None else load_config("pruner", memory_root=memory_root)
-    )
-    try:
-        return runtime.run_prune_turn(session_id, config, operation_id=operation_id)
-    finally:
-        runtime.cleanup()
-
-
-def _prune_watch(interval: int, session_id: str, memory_root: Path) -> int:
-    if interval < 1:
-        raise ValueError("--interval must be a positive integer")
-    pruner_config = load_pruner_config(memory_root=memory_root)
-    runtime_config = load_config("pruner", memory_root=memory_root)
-    refresh = InstallStamp(pruner_config.memory_root)
-    operations = WatchOperationStore(pruner_config.memory_root, "pruner")
-    consecutive_failures = 0
-    exit_code = 0
-    try:
-        with _watch_stop_signal("pruner", pruner_config.memory_root) as stop, WatchLock(
-            pruner_config.memory_root, "pruner"
-        ):
-            next_pruner_config: Any | None = pruner_config
-            next_runtime_config: Any | None = runtime_config
-            while not stop.requested:
-                _reexec_if_install_changed(refresh, stop)
-                timestamp = datetime.now(UTC).isoformat()
-                print(f"[{timestamp}] rightmemory prune check", flush=True)
-                try:
-                    operation_id = operations.claim()
-                    output = _run_prune_cycle(
-                        session_id,
-                        next_pruner_config,
-                        next_runtime_config,
-                        memory_root=memory_root,
-                        operation_id=operation_id,
-                    )
-                    operations.complete(operation_id)
-                    next_pruner_config = None
-                    next_runtime_config = None
-                except Exception as exc:
-                    print(
-                        f"rightmemory prune check failed: {type(exc).__name__}: {exc}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    consecutive_failures += 1
-                    if _watch_failure_limit_reached("pruner", consecutive_failures):
-                        exit_code = 1
-                        break
-                    retry_seconds = min(interval, DEFAULT_PRUNER_WATCH_RETRY_SECONDS)
-                    if not _sleep_with_refresh_check(retry_seconds, refresh, stop):
-                        break
-                    continue
-                consecutive_failures = 0
-                print(output, flush=True)
-                _reexec_if_install_changed(refresh, stop)
-                if not _sleep_with_refresh_check(interval, refresh, stop):
-                    break
-        print("rightmemory pruner watch stopped", file=sys.stderr)
-        return exit_code
-    except KeyboardInterrupt:
-        print("rightmemory pruner watch stopped", file=sys.stderr)
-        return 130
 
 
 def _sync_watch(interval: int, memory_root: Path) -> int:

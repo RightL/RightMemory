@@ -181,8 +181,6 @@ def _ensure_memory_gitignore(memory_root: Path) -> None:
             b"!shared_views/*/recipe.toml\n"
             b"!shared_views/*/question.toml\n"
             b"!shared_views/*/.gitignore\n"
-            b"!insight_logs/\n"
-            b"!insight_logs/*.md\n"
             b"!learning/\n"
             b"!learning/**\n"
         ),

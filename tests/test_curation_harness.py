@@ -63,13 +63,13 @@ class CurationHarnessTests(unittest.TestCase):
                         expected |= parent
                     self.assertEqual(self.available, expected)
 
-    def test_non_task_roles_share_file_tools_with_read_only_history(self):
+    def test_non_task_roles_share_file_tools(self):
         reads = {"list_files", "grep", "read_file"}
         writes = {"edit_file", "create_file", "rename_file", "delete_file"}
         for role in sorted(RUNTIME_ROLES - {"retrieve"}):
             with self.subTest(role=role):
                 self.run_task(role, [], mode=None)
-                self.assertEqual(self.available & (reads | writes), reads if role == "historian" else reads | writes)
+                self.assertEqual(self.available & (reads | writes), reads | writes)
                 self.assertFalse(self.available & {"read_command", "outline_file", "glob", "read"})
                 self.assertEqual("create_or_update_share_relationship" in self.available, role == "shared-view-builder")
 
@@ -86,7 +86,7 @@ class CurationHarnessTests(unittest.TestCase):
                     record(tools, target, data)
 
                 with patch.object(MemoryTools, "record_version", change):
-                    self.run_task("pruner", [
+                    self.run_task("update", [
                         [call("read_file", path=path.name)],
                         [call("edit_file", path=path.name, old_text="Oak", new_text="Pine")],
                         [call("edit_file", path=path.name, old_text="Pine", new_text="Fir")],

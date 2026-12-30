@@ -86,7 +86,7 @@ def _summary_settings(settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def file_capabilities(tools: MemoryTools, trace: Callable[..., None] | None) -> list:
-    names = ("list_files", "grep") if tools.role == "historian" else ("list_files", "grep", "edit_file")
+    names = ("list_files", "grep", "edit_file")
     files = FileSystem(
         tools=names, allowed_patterns=tools.read_patterns(), denied_patterns=tools.denied_patterns(),
         content_hashes=False, max_find_results=500, max_search_results=200,

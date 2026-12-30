@@ -52,7 +52,6 @@ MEMORY_SYNC_PATHS = (
     "shared_views/*/recipe.toml",
     "shared_views/*/question.toml",
     "shared_views/*/.gitignore",
-    "insight_logs/*.md",
     "learning/**",
 )
 REQUIRED_ROOT_DOCUMENTS = ("MEMORY.md", "PURSUITS.md")

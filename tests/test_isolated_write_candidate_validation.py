@@ -155,7 +155,7 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "memory: bad config update", cwd=worktree)
 
         with self.assertRaisesRegex(RuntimeError, "non-memory paths: rightmemory\\.toml"):
-            IsolatedWriteSupervisor(self.root, "pruner").run(callback)
+            IsolatedWriteSupervisor(self.root, "curation-parent").run(callback)
 
         self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
         self.assertEqual(self._git("status", "--short"), "")
@@ -168,7 +168,7 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "memory: delete root memory", cwd=worktree)
 
         with self.assertRaisesRegex(RuntimeError, "MEMORY\\.md.*regular file"):
-            IsolatedWriteSupervisor(self.root, "pruner").run(callback)
+            IsolatedWriteSupervisor(self.root, "curation-parent").run(callback)
 
         self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
         self.assertEqual(self._git("status", "--short"), "")
@@ -185,7 +185,7 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "memory: restore root memory", cwd=worktree)
 
         with self.assertRaisesRegex(RuntimeError, "MEMORY\\.md.*regular file"):
-            IsolatedWriteSupervisor(self.root, "pruner").run(callback)
+            IsolatedWriteSupervisor(self.root, "curation-parent").run(callback)
 
         self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
         self.assertEqual(self._git("status", "--short"), "")
@@ -207,7 +207,7 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "memory: add symlink detail", cwd=worktree)
 
         with self.assertRaisesRegex(RuntimeError, "MEMORY_secret\\.md"):
-            IsolatedWriteSupervisor(self.root, "pruner").run(callback)
+            IsolatedWriteSupervisor(self.root, "curation-parent").run(callback)
 
         self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
         self.assertEqual(self._git("status", "--short"), "")
@@ -234,42 +234,12 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "memory: replace symlink detail", cwd=worktree)
 
         with self.assertRaisesRegex(RuntimeError, "MEMORY_secret\\.md"):
-            IsolatedWriteSupervisor(self.root, "pruner").run(callback)
+            IsolatedWriteSupervisor(self.root, "curation-parent").run(callback)
 
         self.assertEqual(self._git("rev-parse", "HEAD"), self.initial_head)
         self.assertEqual(self._git("status", "--short"), "")
         self.assertFalse((self.root / "MEMORY_secret.md").exists())
         self._assert_isolated_cleanup()
-
-    def test_insight_commit_lands_when_active_memory_is_invalid(self):
-        self._append_memory(self.root, "- `one` duplicate active memory → []\n")
-        self._git("add", "MEMORY.md")
-        self._git("commit", "-m", "memory: preexisting invalid active memory")
-
-        def callback(worktree: Path) -> str:
-            insight = worktree / "insight_logs" / "2026-05-30-143012.md"
-            insight.parent.mkdir()
-            insight.write_text("# Insight\n\nUseful reflection.\n", encoding="utf-8")
-            self._git("add", "insight_logs/2026-05-30-143012.md", cwd=worktree)
-            self._git("commit", "-m", "insight: reflect on memory shape", cwd=worktree)
-            return "insight"
-
-        result = IsolatedWriteSupervisor(self.root, "insight").run(callback)
-
-        self.assertEqual(result.output, "insight")
-        self.assertTrue((self.root / "insight_logs" / "2026-05-30-143012.md").is_file())
-        self.assertEqual(self._git("log", "-1", "--format=%s"), "insight: reflect on memory shape")
-
-    def test_insight_commit_rejects_memory_edit(self):
-        def callback(worktree: Path) -> None:
-            self._append_memory(worktree, "- `two` invalid insight memory edit → []\n")
-            self._git("add", "MEMORY.md", cwd=worktree)
-            self._git("commit", "-m", "insight: invalid memory edit", cwd=worktree)
-
-        with self.assertRaisesRegex(RuntimeError, r"non-insight paths: MEMORY\.md"):
-            IsolatedWriteSupervisor(self.root, "insight").run(callback)
-
-        self.assertNotIn("invalid insight", (self.root / "MEMORY.md").read_text(encoding="utf-8"))
 
     def test_update_rejects_multiple_commits(self):
         def callback(worktree: Path) -> str:
@@ -429,26 +399,26 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
         self.assertEqual(self._git("status", "--short"), "")
         self._assert_isolated_cleanup()
 
-    def test_pruner_rejects_pursuit_write(self):
+    def test_curation_parent_rejects_pursuit_write(self):
         def callback(worktree: Path) -> None:
             (worktree / "PURSUITS.md").write_text(
                 "# Pursuits\n\n## Changed {#changed}\n",
                 encoding="utf-8",
             )
             self._git("add", "PURSUITS.md", cwd=worktree)
-            self._git("commit", "-m", "pruner: invalid pursuit edit", cwd=worktree)
+            self._git("commit", "-m", "curation-parent: invalid pursuit edit", cwd=worktree)
 
         with self.assertRaisesRegex(RuntimeError, "non-memory paths: PURSUITS\\.md"):
-            IsolatedWriteSupervisor(self.root, "pruner").run(callback)
+            IsolatedWriteSupervisor(self.root, "curation-parent").run(callback)
 
     def test_memory_writers_reject_fixed_correction_collection_write(self):
         def callback(worktree: Path) -> None:
             path = worktree / "MEMORY_agent-corrections-writing.md"
             path.write_text("# Curated writing corrections\n", encoding="utf-8")
             self._git("add", path.name, cwd=worktree)
-            self._git("commit", "-m", "pruner: invalid correction curation", cwd=worktree)
+            self._git("commit", "-m", "memory: invalid correction curation", cwd=worktree)
 
-        for role in ("pruner", "update"):
+        for role in ("skills-curator", "update"):
             with self.subTest(role=role), self.assertRaisesRegex(
                 RuntimeError, "non-memory paths: MEMORY_agent-corrections-writing\\.md",
             ):
@@ -488,7 +458,7 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
             self._git("commit", "-m", "improve existing skill", cwd=worktree)
             return "updated"
 
-        for role in ("update", "pruner"):
+        for role in ("update", "guidance-curator"):
             with self.subTest(role=role), self.assertRaisesRegex(RuntimeError, "non-memory paths"):
                 IsolatedWriteSupervisor(self.root, role).run(callback)
         result = IsolatedWriteSupervisor(self.root, "skills-curator").run(callback)
@@ -529,9 +499,9 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
             memory = (worktree / "MEMORY.md").read_text(encoding="utf-8")
             (worktree / "MEMORY.md").write_text(memory.replace("`one`", "`renamed`"), encoding="utf-8")
             self._git("add", "MEMORY.md", cwd=worktree)
-            self._git("commit", "-m", "pruner: break pursuit edge", cwd=worktree)
+            self._git("commit", "-m", "curation-parent: break pursuit edge", cwd=worktree)
 
-        for role in ("pruner", "update"):
+        for role in ("curation-parent", "update"):
             with self.subTest(role=role), self.assertRaisesRegex(RuntimeError, "dangling edge `dep:one`"):
                 IsolatedWriteSupervisor(self.root, role).run(callback)
             self.assertEqual(self._git("rev-parse", "HEAD"), current_head)
@@ -548,7 +518,7 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
                 path.write_text("local synchronized state\n", encoding="utf-8")
 
                 with self.assertRaises(MainMemoryDirtyError) as caught:
-                    IsolatedWriteSupervisor(self.root, "pruner").run(lambda _worktree: None)
+                    IsolatedWriteSupervisor(self.root, "update").run(lambda _worktree: None)
 
                 self.assertEqual(caught.exception.paths, (name,))
                 if original is None:
@@ -556,14 +526,14 @@ class IsolatedWriteCandidateValidationTests(IsolatedWriteTestBase):
                 else:
                     path.write_text(original, encoding="utf-8")
 
-    def test_historian_cannot_land_graph_edits(self):
+    def test_retrieve_cannot_land_graph_edits(self):
         def callback(worktree: Path) -> None:
-            self._append_memory(worktree, "- `reviewed` invalid historian edit → []\n")
+            self._append_memory(worktree, "- `reviewed` invalid retrieve edit → []\n")
             self._git("add", "MEMORY.md", cwd=worktree)
-            self._git("commit", "-m", "historian: invalid graph write", cwd=worktree)
+            self._git("commit", "-m", "retrieve: invalid graph write", cwd=worktree)
 
         with self.assertRaisesRegex(RuntimeError, "non-memory paths: MEMORY\\.md"):
-            IsolatedWriteSupervisor(self.root, "historian").run(callback)
+            IsolatedWriteSupervisor(self.root, "retrieve").run(callback)
 
     def test_sync_reconciler_still_rejects_malformed_correction_entries(self):
         def callback(worktree: Path) -> str:
