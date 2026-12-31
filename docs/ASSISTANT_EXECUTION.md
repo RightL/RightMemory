@@ -40,7 +40,7 @@ Pending evidence is immediately available to relevant retrieval. At publication,
 
 ## Prepare and Complete Curation
 
-Normal tool responses carry readiness and active-task notices. Update selects one batch for all three domains using the shared [batching settings](../README.md#curation-execution-and-recovery). By default it waits for 15 pending candidates or the maximum waiting time. Waiting notices include `next_ready_at`; native execution rechecks readiness on subsequent tool calls. Subagents relay notices to the main agent, which prepares a ready parent task.
+Normal tool responses carry readiness and active-task notices. Update selects one batch for all three domains using the shared [batching settings](../README.md#curation-execution-and-recovery). By default it waits for 20 pending candidates or the maximum waiting time. Waiting notices include `next_ready_at`. Native execution rechecks readiness on subsequent tool calls. Subagents relay notices to the main agent, which prepares a ready parent task.
 
 ```bash
 rightmemory curate --root /absolute/memory-root begin --domain all --mode update

@@ -9,7 +9,7 @@ from .learning import LearningCandidate
 
 
 SESSION_QUIET_SECONDS = 3_600
-MAX_BATCH_EVIDENCE_CHARS = 24_000
+MAX_BATCH_EVIDENCE_CHARS = 48_000
 
 
 @dataclass(frozen=True)

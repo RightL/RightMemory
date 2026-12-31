@@ -56,7 +56,7 @@ class SyncConfig:
 @dataclass(frozen=True)
 class CurationBatchConfig:
     memory_root: Path = MEMORY_ROOT
-    trigger_candidates: int = 15
+    trigger_candidates: int = 20
     target_batch_candidates: int = 30
     max_wait_seconds: int = 86_400
 

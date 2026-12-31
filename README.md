@@ -554,7 +554,7 @@ Choose the daily entry for the executor in use: `rightmemory-assistant` delegate
 
 One `rightmemory submit` call records evidence for all three curators. Submission does not set final wording, classification, or a destination file. Session ids provide provenance; they are not task identities.
 
-Configured submission wakes one curation worker, which runs a parent through its configured executor. Assistant execution uses model-free `curate begin` and delegates the prepared task to a parent through the current host's subagent tools. In all three modes, domain agents can edit their assigned files in parallel in one shared isolated worktree. They report their judgments without staging, committing, or publishing. The parent waits for them, reviews what to retain, omit, or relocate across domains, makes any needed corrections itself, then commits and calls `curate complete`. The program validates and publishes the combined result once.
+Configured submission wakes one curation worker, which runs a parent through its configured executor. Assistant execution uses model-free `curate begin` and delegates the prepared task to a parent through the current host's subagent tools. In all three modes, domain agents can edit their assigned files in parallel in one shared isolated worktree. They report their judgments without staging, committing, or publishing. The parent waits for them, reviews what to retain, omit, or relocate across domains, makes any needed corrections itself, and commits the combined changes. A native parent calls `curate complete`. A configured parent returns its report to the runner, which completes the task after the parent exits. The program validates and publishes the combined result once.
 
 Update processes one bounded batch across all three domains; remaining candidates stay pending for later batches. Domain contributions may contain no semantic edit. Parent completion records all three processing receipts and removes the processed raw source together, leaving whatever useful material was retained. There is no separately published single-domain Update.
 
@@ -743,7 +743,7 @@ By default, configured maintenance uses each role's usual model and reasoning
 effort. Set `reasoning_effort` here to override the effort for the Codex parent
 and all Codex domain workers during maintenance, including explicit runs with
 `curate run --mode maintain`. This takes precedence over role-specific effort
-settings. Update, native agents, other providers and the maintenance schedule
+settings. Update, assistant-led maintenance, other providers and the maintenance schedule
 are unchanged.
 
 When enabled, retrieval and submission can wake the worker to check sizes
@@ -822,7 +822,7 @@ defaults in `rightmemory.toml` control batching and historical context independe
 
 ```toml
 [curation.batch]
-trigger_candidates = 15
+trigger_candidates = 20
 target_batch_candidates = 30
 max_wait_seconds = 86400
 
@@ -832,14 +832,14 @@ max_candidates = 150
 max_age_days = 90
 ```
 
-Update becomes ready as soon as it has 15 pending candidates, including submissions
+By default, Update becomes ready as soon as it has 20 pending candidates, including submissions
 from sessions that are still active. Below that threshold, each session has a one-hour
 quiet period from its latest pending submission. The oldest quiet session starts a
 batch after a further 24 hours, so small queues can make progress. A new submission
 resets its own session's quiet period; other sessions keep their deadlines.
 
 When a trigger is reached, the program records the eligible evidence for the parent.
-Each run processes part of that evidence, up to 30 candidates or 24,000 evidence
+Each run processes part of that evidence, up to 30 candidates or 48,000 evidence
 characters. The first candidate is included even when it exceeds the character limit.
 Remaining recorded evidence stays ready for the next run, including across restarts
 and devices. Submissions arriving later wait for their own count or time trigger.
@@ -931,9 +931,13 @@ for a configured writer, starting with `update`.
 
 Configured Update and Maintenance use `[update.agent_cli]` for Memory. The parent,
 guidance and skills inherit it unless their own role settings override it.
-Configured parents dispatch these roles through RightMemory's configured
-workers. A native parent started with `curate begin` can still delegate to
-host agents.
+Codex and Claude Code parents prefer one built-in subagent per domain when
+the provider, model and reasoning effort match the parent's settings for
+that task. The comparison includes any maintenance effort override. When
+settings differ or the host cannot delegate with those settings, the parent
+uses `worker-run` for that domain. Standalone parents use `run_curator`.
+A native parent started with `curate begin` can delegate directly through
+the current assistant.
 
 `reasoning_effort` is optional and applies only to Codex. RightMemory passes
 it on each SDK turn without changing the user's global Codex configuration.

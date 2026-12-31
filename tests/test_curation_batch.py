@@ -15,7 +15,7 @@ def candidate(index, *, session="session", at=START, evidence="evidence"):
 
 class CurationBatchTests(unittest.TestCase):
     def test_admission_continues_count_and_size_limited_chunks_without_wait(self):
-        for count, evidence, first_count in ((31, "short", 30), (15, "x" * 2000, 12)):
+        for count, evidence, first_count in ((31, "short", 30), (25, "x" * 2000, 24)):
             with self.subTest(count=count):
                 pending = [candidate(index, evidence=evidence) for index in range(count)]
                 first = select_curation_batch(pending, CurationBatchConfig(), now=START)
@@ -53,12 +53,12 @@ class CurationBatchTests(unittest.TestCase):
         self.assertIsNone(selection.next_ready_at)
 
     def test_count_trigger_boundary_bypasses_quiet_period(self):
-        pending = [candidate(index) for index in range(15)]
-        waiting = select_curation_batch(pending[:14], CurationBatchConfig(), now=START)
+        pending = [candidate(index, evidence="x" * 2000) for index in range(20)]
+        waiting = select_curation_batch(pending[:-1], CurationBatchConfig(), now=START)
         self.assertEqual(waiting.candidates, ())
         self.assertEqual(waiting.next_ready_at, START + timedelta(hours=25))
         ready = select_curation_batch(pending, CurationBatchConfig(), now=START)
-        self.assertEqual(len(ready.candidates), 15)
+        self.assertEqual(len(ready.candidates), 20)
         self.assertIsNone(ready.next_ready_at)
 
     def test_fallback_is_24_hours_after_quiet_completion(self):
@@ -93,7 +93,7 @@ class CurationBatchTests(unittest.TestCase):
 
     def test_evidence_limit_and_first_oversized_candidate_make_progress(self):
         config = CurationBatchConfig(trigger_candidates=1)
-        for sizes, expected in (((12_000, 12_000, 1), 2), ((12_000, 12_001), 1), ((24_001, 1), 1)):
+        for sizes, expected in (((24_000, 24_000, 1), 2), ((24_000, 24_001), 1), ((48_001, 1), 1)):
             with self.subTest(sizes=sizes):
                 pending = [candidate(index, evidence="x" * size) for index, size in enumerate(sizes)]
                 selection = select_curation_batch(pending, config, now=START)

@@ -45,7 +45,15 @@ and omit both flags. Existing stores keep their settings and registration.
 To change models, edit the local `rightmemory.toml`. Use `[agent_cli]` for
 general defaults and `[update.agent_cli]` for configured Update and Maintenance.
 Explicit role overrides, including `[curation-parent.agent_cli]`, take
-precedence. Configured parents now require configured domain workers.
+precedence. For Update and Maintain, Codex and Claude Code parents now
+prefer built-in subagents when the domain can inherit the parent's settings.
+Other domains continue to use configured workers.
+
+Update now starts at 20 pending candidates by default and accepts up to
+48,000 evidence characters per run. Explicit `[curation.batch]` settings
+still apply. If you set only `target_batch_candidates` below 20, also set
+`trigger_candidates` at or below that target. History search pages still
+hold up to 24,000 evidence characters.
 
 Refresh the runtime dependencies when upgrading a standalone installation.
 Standalone file tools now use `pydantic-ai-harness`. If you maintain custom

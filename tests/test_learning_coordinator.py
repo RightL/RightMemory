@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from rightmemory.config import SyncConfig
+from rightmemory.curation_batch import MAX_BATCH_EVIDENCE_CHARS
 from rightmemory.curation_budget import CurationBudgetExceededError, domain_budget
 from rightmemory.learning import (
     LEARNING_DOMAINS, learning_claims, list_learning_candidates, submit_learning,
@@ -59,12 +60,12 @@ class LocalLearningCoordinatorTests(IsolatedWriteTestBase):
         self.assertEqual(learning_batch_candidate_ids(self.root, "all"), ())
         self.assertIsNone(restarted.claim("all").claim)
 
-    def test_default_size_limit_continues_twelve_plus_three_and_withdraws_remainder(self):
+    def test_default_size_limit_preserves_admission_on_retry_and_withdrawal(self):
         (self.root / "rightmemory.toml").unlink()
-        self._seed_backlog(15, evidence="x" * 2000)
+        self._seed_backlog(27, evidence="x" * 2000)
         coordinator = self._coordinator()
         result = coordinator.claim("all")
-        self.assertEqual(len(result.candidates), 12)
+        self.assertEqual(len(result.candidates), 24)
         admitted = learning_batch_candidate_ids(self.root, "all")
         replacement = coordinator.claim("all", replace_token=result.claim.token)
         self.assertEqual(learning_batch_candidate_ids(self.root, "all"), admitted)
@@ -429,11 +430,12 @@ class LocalLearningCoordinatorTests(IsolatedWriteTestBase):
         next_claim = coordinator.claim("all").claim
         self.assertEqual(len(next_claim.candidate_ids), 2)
         self._complete(coordinator, next_claim)
-        submit_learning(self.root, "session", "x" * 30_000)
+        size = MAX_BATCH_EVIDENCE_CHARS + 1
+        submit_learning(self.root, "session", "x" * size)
         submit_learning(self.root, "session", "Tail.")
         large = coordinator.claim("all")
         self.assertEqual(len(large.candidates), 1)
-        self.assertEqual(len(large.candidates[0].evidence), 30_000)
+        self.assertEqual(len(large.candidates[0].evidence), size)
 
 
 class SynchronizedLearningCoordinatorTests(SyncTestBase):

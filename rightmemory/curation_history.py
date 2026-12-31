@@ -6,11 +6,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .config import history_embedding_config, load_curation_history_config
-from .curation_batch import MAX_BATCH_EVIDENCE_CHARS
 from .learning import LearningCandidate, LearningClaim, processed_learning_candidates
 
 
 MAX_RECENT_EVIDENCE_CHARS = 120_000
+MAX_HISTORY_PAGE_CHARS = 24_000
 
 _LITERAL_GUIDE = (
     "Use space-separated terms likely to appear in the original text. "
@@ -90,7 +90,7 @@ class CandidateHistory:
             entries = tuple(RetrievalEntry(key, c.evidence, key) for key, c in index.items())
             ranker = EmbeddingRetriever(
                 root, root, replace(config, result_count=min(limit, config.candidate_count)),
-                max_output_chars=MAX_BATCH_EVIDENCE_CHARS,
+                max_output_chars=MAX_HISTORY_PAGE_CHARS,
             )
             try:
                 ranked = ranker.rank(need, entries, history=True)
@@ -116,7 +116,7 @@ class CandidateHistory:
 
 
 def history_rows(
-    candidates: list[LearningCandidate], *, offset: int = 0, max_chars: int = MAX_BATCH_EVIDENCE_CHARS,
+    candidates: list[LearningCandidate], *, offset: int = 0, max_chars: int = MAX_HISTORY_PAGE_CHARS,
 ) -> list[dict]:
     """Share the context budget across records. Preserve IDs for lossless paging."""
     remaining = max_chars

@@ -15,7 +15,7 @@ from typing import Any
 
 from .assistant_write import AssistantStaleVersionError, AssistantWriteManager
 from .automatic_effects import replay_memory_operation_effects
-from .config import load_curation_role_config, load_sync_config
+from .config import CURATION_PARENT_ROLE, RuntimeConfig, load_curation_role_config, load_sync_config
 from .curation_batch import select_curation_batch
 from .curation_budget import domain_budget
 from .curation_history import CandidateHistory
@@ -412,7 +412,7 @@ class LearningService:
             task = writer.read(task_id)
             if task.source_commit is not None:
                 return self._finish_task(task_id, from_runner=True)
-            config = load_curation_role_config("curation-parent", self.memory_root, mode=task.input_data["mode"])
+            config = load_curation_role_config(CURATION_PARENT_ROLE, self.memory_root, mode=task.input_data["mode"])
             config = replace(
                 config, memory_root=task.worktree, state_root=self.memory_root,
                 fresh_provider_session=True, sync=replace(config.sync, enabled=False),
@@ -422,7 +422,7 @@ class LearningService:
                 curation_scope=record["domain"],
             )
             try:
-                caller = self._parent_input(record, standalone=config.runtime_mode == "standalone")
+                caller = self._parent_input(record, parent=config)
                 if task.input_data["mode"] == "maintain":
                     caller += "\n\nMaintenance budgets by domain:\n" + json.dumps(prepared["token_budgets"], ensure_ascii=False)
                 output = runtime.run_session_turn(task_id, caller)
@@ -485,6 +485,22 @@ class LearningService:
                 logging.getLogger(__name__).warning("Failed to clean up released maintenance %s: %s", task_id, exc)
             return True
 
+    def _can_delegate(self, record: dict, domain: str, parent: RuntimeConfig | None = None) -> bool:
+        """Only matching CLI roles can inherit a configured parent's settings."""
+        if record["executor"] == "native":
+            return True
+        mode = record["input"]["mode"]
+        try:
+            parent = parent or load_curation_role_config(CURATION_PARENT_ROLE, self.memory_root, mode=mode)
+            if parent.agent_cli is None:
+                return False
+            worker = load_curation_role_config(DOMAIN_ROLES[domain], self.memory_root, mode=mode)
+        except ValueError:
+            # Preparation and recovery can precede model setup. Leave invalid
+            # settings to the configured runner instead of bypassing them.
+            return False
+        return worker.agent_cli == parent.agent_cli
+
     def begin_child(
         self, task_id: str, domain: str, *, instructions: str = "", retry: bool = False,
         _executor: str = "native", _standalone: bool = False,
@@ -499,10 +515,10 @@ class LearningService:
         with self._locked():
             record = self._task(task_id)
             self._check_current(record)
-            if record["executor"] == "configured" and _executor != "configured":
-                raise ValueError("configured parents require worker-run for each domain")
             if domain not in record["children"]:
                 raise ValueError("domain is outside the parent task's requested scope")
+            if _executor == "native" and not self._can_delegate(record, domain):
+                raise ValueError(f"use worker-run for {domain} to honor its configured settings")
             task = self._writer(record["domain"]).read(task_id)
             self._writer(record["domain"])._verify_worktree(task)
             if task.source_commit is not None:
@@ -510,6 +526,8 @@ class LearningService:
             child = record["children"][domain]
             path = self.root / "tasks" / task_id / f"{domain}.md"
             self._check_path(path)
+            if child["status"] == "running" and child["executor"] != _executor:
+                raise RuntimeError("cannot switch executors while a domain worker is running")
             if child["status"] == "running" and not retry and path.is_file():
                 return self._child_result(record, domain)
             if self._child_lease(record, domain).is_live():
@@ -670,34 +688,36 @@ class LearningService:
             + f"\n{len(history.older)} older submissions are searchable with {tool}."
         )
 
-    def _parent_input(self, record: dict, *, standalone: bool = False) -> str:
+    def _parent_input(self, record: dict, *, parent: RuntimeConfig | None = None) -> str:
+        standalone = parent is not None and parent.runtime_mode == "standalone"
         task_id = record["task_id"]
         result = self._curation_context(record, record["domain"], standalone=standalone)
         result += "\n\nParent task: " + task_id + "\nDomain contributions:\n"
         result += json.dumps(record["children"], ensure_ascii=False, indent=2)
+        domains = curation_domains(record["domain"])
+        native_domains = [domain for domain in domains if self._can_delegate(record, domain, parent)]
         if standalone:
-            actions = ()
             result += "\nUse run_curator(domain, instructions) for the selected domains. "
-        elif record["executor"] == "configured":
-            actions = ("worker-run",)
-            result += (
-                "\nRun each domain through run_curator(domain, instructions) when available or its "
-                "worker-run command below. These use the configured model. Do not spawn native subagents. "
-            )
         else:
-            actions = ("worker-begin", "worker-run")
+            if native_domains:
+                result += (
+                    "\nUse worker-begin for native delegation in " + ", ".join(native_domains) + ". "
+                    "Give each subagent its returned instructions_file and worktree. After it returns, "
+                    "record its result with the returned worker-complete command. "
+                )
             result += (
-                "\nFor native delegation, worker-begin returns the shared worktree and domain instructions. "
-                "After the agent returns, record its result with the returned worker-complete command. "
-                "Use worker-run for configured domain work. "
+                "\nUse worker-run for any domain without native delegation. It runs the configured "
+                "worker and records its result. Use only one route per domain. "
             )
         result += (
             "Run the selected domain agents in parallel on their assigned files, "
             "then wait for all of them to return before reviewing or editing the combined result.\n"
         )
-        for domain in curation_domains(record["domain"]):
-            for action in actions:
-                result += rightmemory_command(self._argv(action, "--task", task_id, "--domain", domain)) + "\n"
+        if not standalone:
+            for domain in domains:
+                actions = ("worker-begin", "worker-run") if domain in native_domains else ("worker-run",)
+                for action in actions:
+                    result += rightmemory_command(self._argv(action, "--task", task_id, "--domain", domain)) + "\n"
         result += (
             "\nAfter the domain agents finish, review the files and their diff, "
             "make any needed corrections yourself, then stage and commit the combined result."

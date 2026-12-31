@@ -16,6 +16,7 @@ from rightmemory.config import RuntimeConfig, load_config, load_sync_config
 from rightmemory.learning import (
     LEARNING_DOMAINS, learning_batch_candidate_ids, learning_claims, list_learning_candidates,
 )
+from rightmemory.curation_batch import MAX_BATCH_EVIDENCE_CHARS
 from rightmemory.curation_cli import main as curate_main, submit_main
 from rightmemory.curation_budget import CurationBudgetExceededError
 from rightmemory.curation_maintenance import AUTOMATIC_MAINTENANCE_SCOPE
@@ -143,7 +144,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
 
     def test_default_count_trigger_starts_one_batch_for_all_domains(self):
         self._use_default_batch_policy()
-        self._seed_backlog(14)
+        self._seed_backlog(19)
         self.assertFalse(self.service.notices()[0]["ready"])
         self._submit("Threshold observation")
         notice, = self.service.notices()
@@ -151,7 +152,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertTrue(notice["ready"])
         self.assertIsNone(notice["next_ready_at"])
         task = self.service.begin()
-        self.assertEqual(task["selected_candidate_count"], 15)
+        self.assertEqual(task["selected_candidate_count"], 20)
         self._finish_children(task)
         self.service.complete(task["task_id"])
         self._submit("A later observation", "later")
@@ -474,7 +475,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(notice["candidate_count"], 2)
 
     def test_update_bounds_evidence_text_before_the_count_limit(self):
-        size = 24_000 // 2 + 1
+        size = MAX_BATCH_EVIDENCE_CHARS // 2 + 1
         first = self._submit("a" * size, "first")
         second = self._submit("b" * size, "second")
         task = self.service.begin("all")
@@ -487,7 +488,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual([item.candidate_id for item in list_learning_candidates(self.root, domain="skills")], [second])
 
     def test_oversized_first_source_uses_a_reference_and_keeps_its_frozen_proof(self):
-        evidence = "x" * (24_000 + 5000)
+        evidence = "x" * (MAX_BATCH_EVIDENCE_CHARS + 5000)
         candidate_id = self._submit(evidence)
         task = self.service.begin("all")
         manager = AssistantWriteManager(self.root, role="curation-parent")
@@ -511,7 +512,7 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual([item.candidate_id for item in list_learning_candidates(self.root, domain="skills")], [later])
 
     def test_referenced_source_is_hash_checked_at_completion(self):
-        candidate_id = self._submit("x" * (24_000 + 1))
+        candidate_id = self._submit("x" * (MAX_BATCH_EVIDENCE_CHARS + 1))
         task = self.service.begin("all")
         self._finish_children(task)
         relative = f"learning/candidates/{candidate_id}.json"
@@ -882,6 +883,70 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertEqual(self.service.complete(task_id)["landed_commit"], receipt["landed_commit"])
         self.assertEqual(self._git("rev-parse", "HEAD"), receipt["landed_commit"])
 
+    def test_cli_parent_delegates_matching_domains_after_applying_maintenance_effort(self):
+        with (self.root / "rightmemory.toml").open("a", encoding="utf-8") as handle:
+            handle.write(
+                '[agent_cli]\nprovider="codex"\nmodel="writer"\nreasoning_effort="high"\n'
+                '[guidance-curator.agent_cli]\nreasoning_effort="medium"\n'
+                '[skills-curator.agent_cli]\nprovider="claude"\n'
+                '[curation.maintenance]\nreasoning_effort="xhigh"\n'
+            )
+        self._submit()
+        calls = []
+
+        def turn(runtime, task_id, _message):
+            config = runtime.config
+            calls.append((config.role, config.agent_cli.provider, config.agent_cli.reasoning_effort))
+            if config.role == "curation-parent":
+                service = LearningService(self.root)
+                for domain in LEARNING_DOMAINS:
+                    if domain in native:
+                        child = service.begin_child(task_id, domain)
+                        self.assertEqual(child["executor"], "native")
+                        self.assertEqual(Path(child["worktree"]), config.memory_root)
+                        with self.assertRaisesRegex(RuntimeError, "switch executors"):
+                            service.run_child(task_id, domain)
+                        service.complete_child(task_id, domain, child["attempt"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "worker-run"):
+                            service.begin_child(task_id, domain)
+                        service.run_child(task_id, domain)
+                with self.assertRaisesRegex(ValueError, "configured runner"):
+                    service.complete(task_id)
+            return "Reviewed"
+
+        with patch.object(RightMemoryRuntime, "run_session_turn", turn):
+            native = {"memory"}
+            self.assertEqual(self.service.run()["status"], "completed")
+            self.assertFalse(list_learning_candidates(self.root))
+            pending = self._submit("Pending observation", "next")
+            native = {"memory", "guidance"}
+            self.assertEqual(self.service.run(mode="maintain")["status"], "completed")
+        self.assertEqual([item.candidate_id for item in list_learning_candidates(self.root)], [pending])
+        self.assertEqual(calls, [
+            ("curation-parent", "codex", "high"), ("guidance-curator", "codex", "medium"),
+            ("skills-curator", "claude", None), ("curation-parent", "codex", "xhigh"),
+            ("skills-curator", "claude", None),
+        ])
+
+    def test_claude_parent_can_delegate_matching_roles_and_run_a_different_model(self):
+        with (self.root / "rightmemory.toml").open("a", encoding="utf-8") as handle:
+            handle.write(
+                '[agent_cli]\nprovider="claude"\nmodel="writer"\n'
+                '[skills-curator.agent_cli]\nmodel="specialist"\n'
+            )
+        self._submit()
+        task_id = self.service.begin(_executor="configured")["task_id"]
+        child = self.service.begin_child(task_id, "memory")
+        self.service.complete_child(task_id, "memory", child["attempt"])
+        with self.assertRaisesRegex(ValueError, "worker-run"):
+            self.service.begin_child(task_id, "skills")
+        with patch.object(RightMemoryRuntime, "run_session_turn", return_value="Done"):
+            # A host without native tools can use a configured worker even for a matching role.
+            for domain in ("guidance", "skills"):
+                self.assertEqual(self.service.run_child(task_id, domain)["executor"], "configured")
+            self.assertEqual(self.service.run()["status"], "completed")
+
     def test_configured_parent_resumes_failed_task_and_runs_children_in_same_worktree(self):
         self._submit()
         calls = []
@@ -1158,6 +1223,11 @@ class LearningServiceTests(IsolatedWriteTestBase):
         self.assertFalse(worker.status()["error"])
 
     def test_automatic_maintenance_only_yields_after_parent_and_child_stop(self):
+        with (self.root / "rightmemory.toml").open("a", encoding="utf-8") as handle:
+            handle.write(
+                '[agent_cli]\nprovider="codex"\nmodel="writer"\n'
+                '[guidance-curator.model]\nmodel_id="example/guide"\n'
+            )
         task = self._automatic_maintenance()
         task_id = task["task_id"]
         record = self.service._task(task_id)
@@ -1167,11 +1237,14 @@ class LearningServiceTests(IsolatedWriteTestBase):
                 self.assertFalse(self.service.yield_failed_maintenance(task_id))
             finally:
                 lease.release()
+        native = self.service.begin_child(task_id, "memory")
+        self.assertFalse(self.service.yield_failed_maintenance(task_id))
+        self.service.complete_child(task_id, "memory", native["attempt"])
         with self.assertRaisesRegex(ValueError, "worker-run"):
-            self.service.begin_child(task_id, "memory")
-        child = self.service.begin_child(task_id, "memory", _executor="configured")
+            self.service.begin_child(task_id, "guidance")
+        child = self.service.begin_child(task_id, "guidance", _executor="configured")
         with self.assertRaisesRegex(RuntimeError, "worker-run"):
-            self.service.complete_child(task_id, "memory", child["attempt"])
+            self.service.complete_child(task_id, "guidance", child["attempt"])
         self.assertEqual(self.service.coordinator.current_claim("all").task_id, task_id)
         self.assertTrue(self.service.yield_failed_maintenance(task_id))
         self.assertFalse(Path(task["worktree"]).exists())

@@ -114,9 +114,13 @@ The installer explains that it may edit or delete stored information and
 offers an opt-out. The installer writes that choice into the new store, so
 existing stores with no setting stay off. Retrieval never asks for approval.
 
-A configured parent runs domain work through the configured role backends.
-Using a host subagent here could bypass the chosen model or reasoning effort.
-Native parents retain host delegation.
+Update and Maintain share the same delegation rule. A CLI parent can use
+the host's built-in subagents for roles that inherit its provider, model and
+reasoning effort. This keeps related work under one parent conversation.
+Resolve each role's settings for the task before delegation so a maintenance
+override applies consistently. A role that needs different settings or lacks
+host support runs through its configured worker. Both routes record a domain
+attempt in the shared worktree and leave publication with the parent runner.
 
 The existing configured worker owns maintenance readiness. Retrieval supplies
 the published commit it already read, so unchanged stores can skip another
