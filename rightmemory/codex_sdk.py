@@ -90,7 +90,7 @@ class CodexSdkRunner:
         model: str | None,
         reasoning_effort: str | None,
         sandbox: str,
-        curation: bool = False,
+        disable_delegation: bool = False,
         on_thread_started: Callable[[str], None] | None = None,
         on_timing: Callable[[CodexSdkTiming], None] | None = None,
     ) -> CodexSdkRunResult:
@@ -98,7 +98,7 @@ class CodexSdkRunner:
             prompt=prompt,
             provider_session_id=provider_session_id,
             source_provider_session_id=None,
-            curation=curation,
+            disable_delegation=disable_delegation,
             cwd=cwd,
             model=model,
             reasoning_effort=reasoning_effort,
@@ -169,7 +169,7 @@ class CodexSdkRunner:
         on_thread_started: Callable[[str], None] | None,
         on_timing: Callable[[CodexSdkTiming], None] | None,
         ephemeral_instructions: str | None = None,
-        curation: bool = False,
+        disable_delegation: bool = False,
     ) -> CodexSdkRunResult:
         sdk = _load_codex_sdk()
         started_at = self._clock()
@@ -195,7 +195,7 @@ class CodexSdkRunner:
             thread_opened_at = self._clock()
             try:
                 config = _thread_config(codex, cwd, sdk, ephemeral=ephemeral_instructions is not None,
-                                        curation=curation)
+                                        disable_delegation=disable_delegation)
                 thread_options: dict[str, Any] = {"config": config} if config else {}
                 if source_provider_session_id is not None:
                     _unarchive_thread_if_needed(codex, source_provider_session_id, sdk)
@@ -438,7 +438,9 @@ def _load_codex_sdk() -> _CodexSdkBindings:
     )
 
 
-def _thread_config(codex: Any, cwd: Path, sdk: _CodexSdkBindings, *, ephemeral: bool, curation: bool) -> dict[str, Any]:
+def _thread_config(
+    codex: Any, cwd: Path, sdk: _CodexSdkBindings, *, ephemeral: bool, disable_delegation: bool,
+) -> dict[str, Any]:
     # Config tables merge recursively: an empty mcp_servers table does not remove
     # inherited servers. Discover their names without logging their configuration.
     response = codex._client.request(
@@ -456,16 +458,15 @@ def _thread_config(codex: Any, cwd: Path, sdk: _CodexSdkBindings, *, ephemeral: 
         # connection. Overriding a missing server creates an invalid transport.
         if "rightmemory" in servers:
             config["mcp_servers"] = {"rightmemory": {"enabled": False}}
-        if not curation:
+        if not disable_delegation:
             return config
     features = extras.get("features", {})
     if not isinstance(features, dict):
         raise RuntimeError("Codex config/read returned an invalid features map")
     # Unset features can appear as JSON null, which thread/start rejects.
     features = {name: value for name, value in features.items() if value is not None}
-    if curation:
-        # The configured parent delegates via RightMemory's worker-run. Native
-        # subagents could silently select a different provider model.
+    if disable_delegation:
+        # The parent can delegate. Domain workers finish their own assignments.
         return {**config, "agents": {"enabled": False},
                 "features": {**features, "multi_agent": False, "multi_agent_v2": False}}
     return {
