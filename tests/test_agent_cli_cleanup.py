@@ -1,9 +1,11 @@
 import json
+import subprocess
 import tempfile
+import threading
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from rightmemory.agent_cli_cleanup import AgentCliThreadCleanup
 from rightmemory.codex_app_server import CodexThreadDeleteResult
@@ -36,6 +38,59 @@ class FakeDeleteClient:
 
 
 class AgentCliThreadCleanupTests(unittest.TestCase):
+    def test_scheduling_does_not_wait_for_deletion_or_launch_duplicate_while_busy(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            self._create_thread(root, "expired")
+            client = FakeDeleteClient()
+            cleanup = AgentCliThreadCleanup(root, now=lambda: NOW, client=client)
+            entered = threading.Event()
+            finish = threading.Event()
+
+            def hold_delete(ids):
+                entered.set()
+                if not finish.wait(10):
+                    raise TimeoutError("test deletion was never released")
+                return [CodexThreadDeleteResult(thread_id, True) for thread_id in ids]
+
+            with patch.object(client, "delete_threads", side_effect=hold_delete), \
+                    patch("rightmemory.agent_cli_cleanup.subprocess.Popen") as spawn:
+                worker = threading.Thread(target=cleanup.run)
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(5))
+                    cleanup.schedule()
+                    duplicate = cleanup.run(blocking=False)
+                    self.assertEqual(duplicate.deleted, 0)
+                    spawn.assert_not_called()
+                    self.assertTrue(worker.is_alive())
+                finally:
+                    finish.set()
+                    worker.join(5)
+            self.assertIsNone(cleanup.store.load("codex", "expired"))
+
+    def test_only_due_threads_schedule_a_detached_worker_without_mcp_pipes(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            cleanup = AgentCliThreadCleanup(root, now=lambda: NOW)
+            child = Mock()
+            finished = threading.Event()
+            child.wait.side_effect = finished.set
+            with patch("rightmemory.agent_cli_cleanup.subprocess.Popen", return_value=child) as spawn, \
+                    patch("rightmemory.agent_cli_cleanup.detached_process_kwargs", return_value={"close_fds": True}):
+                cleanup.schedule()
+                spawn.assert_not_called()
+                self._create_thread(root, "expired")
+                cleanup.schedule()
+                spawn.assert_called_once()
+                self.assertTrue(finished.wait(5))
+                self.assertIn(str(root.resolve()), spawn.call_args.args[0])
+                kwargs = spawn.call_args.kwargs
+                self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+                self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+                self.assertTrue(kwargs["close_fds"])
+                self.assertIsNotNone(cleanup.store.load("codex", "expired"))
+
     def _create_thread(
         self,
         root: Path,

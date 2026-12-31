@@ -13,13 +13,14 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .config import DecisionRetrieveConfig, EmbeddingRetrieveConfig
+from .debug import ServiceRequestError, service_request
 from .retrieval_decision import RetrievalDecider
 from .retrieval_index import RetrievalCorpus, RetrievalEntry, build_retrieval_corpus, search_passages, text_hash
 from .retrieve_selection import NO_STRONG_MATCH
 from .session import MemoryWriteLock, MessageSessionStore, _ensure_runtime_gitignore
 
 
-class EmbeddingServiceError(RuntimeError):
+class EmbeddingServiceError(ServiceRequestError):
     """The configured embedding service did not complete a valid request."""
 
 
@@ -157,12 +158,14 @@ class EmbeddingRetriever:
         """Rank only the supplied sources. Keep historical vectors out of the ordinary index."""
         if not entries:
             return []
-        info = self.client.info()
-        if self.config.candidate_count > info.max_candidates:
-            raise EmbeddingServiceError("candidate_count exceeds the configured reranker's supported list size")
+        with service_request("/info"):
+            info = self.client.info()
+            if self.config.candidate_count > info.max_candidates:
+                raise EmbeddingServiceError("candidate_count exceeds the configured reranker's supported list size")
         passages = [search_passages(entry.text) for entry in entries]
         vectors = self._vectors([part for parts in passages for part in parts], info, history=history)
-        query_vector = self.client.embed([query], query=True, info=info)[0]
+        with service_request("/embed"):
+            query_vector = self.client.embed([query], query=True, info=info)[0]
         candidates: list[tuple[float, int, str]] = []
         for index, parts in enumerate(passages):
             scored = [(sum(a * b for a, b in zip(vectors[text_hash(part)], query_vector)), part) for part in parts]
@@ -171,7 +174,8 @@ class EmbeddingRetriever:
         # Each source entry occupies at most one slot, even when it has several search passages.
         candidates.sort(key=lambda item: (-item[0], item[1]))
         candidates = candidates[:self.config.candidate_count]
-        order = self.client.rerank(query, [item[2] for item in candidates], info)
+        with service_request("/rerank"):
+            order = self.client.rerank(query, [item[2] for item in candidates], info)
         return [entries[candidates[index][1]] for index in order[:self.config.result_count]]
 
     def _vectors(self, texts: list[str], info: ModelInfo, *, history: bool) -> dict[str, list[float]]:
@@ -197,7 +201,8 @@ class EmbeddingRetriever:
             missing = [key for key in unique if key not in vectors]
             for offset in range(0, len(missing), info.max_batch_size):
                 keys = missing[offset:offset + info.max_batch_size]
-                values = self.client.embed([unique[key] for key in keys], query=False, info=info)
+                with service_request("/embed"):
+                    values = self.client.embed([unique[key] for key in keys], query=False, info=info)
                 vectors.update(zip(keys, values))
             if missing or set(cache) != set(vectors):
                 _write_cache(cache_path, {"root": str(self.memory_root), "model": info.embedding_model, "vectors": vectors})

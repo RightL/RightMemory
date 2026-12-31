@@ -377,16 +377,24 @@ class DecisionRuntimeTests(unittest.TestCase):
             retrieve_backend="embedding",
             embedding=self.embedding_config,
             retrieve_decision=self.decision_config,
+            debug_trace=True,
         )
         with patch.object(RightMemoryRuntime, "_pull_file_views_for_retrieve"), \
                 patch.object(RightMemoryRuntime, "_finish_retrieve_sync"):
             runtime = RightMemoryRuntime(config)
             self.addCleanup(runtime.cleanup)
             runtime._embedding_retriever.client = FakeEmbeddingClient()
-            runtime._embedding_retriever.decision.client = Mock()
-            runtime._embedding_retriever.decision.client.score_helpful.side_effect = DecisionServiceError("offline")
-            with self.assertRaises(DecisionServiceError):
+            client = runtime._embedding_retriever.decision.client
+            with patch.object(client.opener, "open", side_effect=TimeoutError("sensitive error detail")), \
+                    self.assertRaises(DecisionServiceError):
                 runtime.run_session_turn("decision-down", "Find context")
+        trace = self.root / ".runtime" / "debug" / "retrieve" / "decision-down.jsonl"
+        failure = json.loads(trace.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(failure["event"], "run_failed")
+        self.assertEqual(failure["endpoint"], "/v1/systemone")
+        self.assertEqual(failure["error_type"], "TimeoutError")
+        self.assertGreaterEqual(failure["duration_ms"], 0)
+        self.assertNotIn("sensitive error detail", json.dumps(failure))
         history = MessageSessionStore(self.root, "retrieve-embedding").paths("decision-down").history
         self.assertFalse(history.exists())
 
