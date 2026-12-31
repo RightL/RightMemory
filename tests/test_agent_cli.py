@@ -799,8 +799,6 @@ class CliAgentExecutorTests(unittest.TestCase):
             root = Path(tempdir)
             overlay = root / "overlay"
             with patch("rightmemory.agent_cli.AgentCliThreadCleanup") as cleanup:
-                cleanup.return_value.has_expired_codex_threads.return_value = True
-                cleanup.return_value.run.return_value.errors = ()
                 CliAgentExecutor(root, "retrieve", AgentCliConfig(provider="codex"))
                 CliAgentExecutor(
                     root,
@@ -810,14 +808,14 @@ class CliAgentExecutorTests(unittest.TestCase):
                 )
 
         cleanup.assert_called_once_with(root)
-        cleanup.return_value.run.assert_called_once_with()
+        cleanup.return_value.schedule.assert_called_once_with()
+        cleanup.return_value.run.assert_not_called()
 
     def test_shared_codex_runner_claims_opportunistic_cleanup_once_per_root(self):
         runner = FakeCodexRunner()
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
             with patch("rightmemory.agent_cli.AgentCliThreadCleanup") as cleanup:
-                cleanup.return_value.has_expired_codex_threads.return_value = False
                 CliAgentExecutor(
                     root,
                     "retrieve",
@@ -832,6 +830,7 @@ class CliAgentExecutorTests(unittest.TestCase):
                 )
 
         cleanup.assert_called_once_with(root)
+        cleanup.return_value.schedule.assert_called_once_with()
 
     def test_executor_closes_owned_runner_once_but_never_closes_borrowed_runner(self):
         owned = FakeCodexRunner()
@@ -1574,8 +1573,7 @@ class CliAgentExecutorTests(unittest.TestCase):
                 )
             )
             with patch("rightmemory.agent_cli.AgentCliThreadCleanup") as cleanup:
-                cleanup.return_value.has_expired_codex_threads.return_value = True
-                cleanup.return_value.run.side_effect = OSError("cleanup unavailable")
+                cleanup.return_value.schedule.side_effect = OSError("cleanup unavailable")
                 executor = CliAgentExecutor(
                     root,
                     "retrieve",

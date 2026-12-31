@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 from .codex_app_server import CodexAppServerClient, CodexThreadDeleteResult
-from .platform import lock_file, unlock_file
+from .platform import detached_process_kwargs, lock_file, lock_file_nonblocking, python_module_child_env, unlock_file
 from .provider_prefixes import ProviderPrefixStore
 from .provider_sessions import ProviderSessionStore
 from .provider_threads import ProviderThreadLease, ProviderThreadRecord, ProviderThreadStore
@@ -66,7 +71,9 @@ class AgentCliThreadCleanup:
         self.client = client or CodexAppServerClient(self.memory_root)
 
     def has_expired_codex_threads(self) -> bool:
-        with _CleanupLock(self.memory_root):
+        with _cleanup_lock(self.memory_root, blocking=False) as acquired:
+            if not acquired:
+                return False
             now = _utc(self._now())
             for record in self.store.scan("codex").records:
                 if not provider_thread_is_expired(record, now=now):
@@ -81,8 +88,27 @@ class AgentCliThreadCleanup:
                 return True
             return False
 
-    def run(self) -> AgentCliCleanupResult:
-        with _CleanupLock(self.memory_root):
+    def schedule(self) -> None:
+        """Leave deletion to a separate process, even for short-lived CLI callers."""
+        if not self.has_expired_codex_threads():
+            return
+        root = self.memory_root.resolve()
+        with (self.store.root / "cleanup.log").open("a", encoding="utf-8") as log:
+            child = subprocess.Popen(
+                [sys.executable, "-P", "-m", "rightmemory.agent_cli_cleanup", str(root)],
+                cwd=root,
+                env=python_module_child_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                **detached_process_kwargs(),
+            )
+        threading.Thread(target=child.wait, daemon=True, name="rightmemory-cleanup-reaper").start()
+
+    def run(self, *, blocking: bool = True) -> AgentCliCleanupResult:
+        with _cleanup_lock(self.memory_root, blocking=blocking) as acquired:
+            if not acquired:
+                return AgentCliCleanupResult()
             now = _utc(self._now())
             now_text = now.isoformat()
             scan = self.store.scan("codex")
@@ -278,27 +304,25 @@ class AgentCliThreadCleanup:
         )
 
 
-class _CleanupLock:
-    def __init__(self, memory_root: Path):
-        self.runtime_root = Path(memory_root) / ".runtime"
-        self.path = self.runtime_root / "agent_cli_threads" / "cleanup.lock"
-        self._handle: Any | None = None
-
-    def __enter__(self) -> _CleanupLock:
-        _ensure_runtime_gitignore(self.runtime_root)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._handle = self.path.open("a+", encoding="utf-8")
-        lock_file(self._handle)
-        return self
-
-    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        if self._handle is None:
-            return
+@contextmanager
+def _cleanup_lock(memory_root: Path, *, blocking: bool) -> Iterator[bool]:
+    runtime_root = memory_root / ".runtime"
+    _ensure_runtime_gitignore(runtime_root)
+    path = runtime_root / "agent_cli_threads" / "cleanup.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as handle:
+        if blocking:
+            lock_file(handle)
+        else:
+            try:
+                lock_file_nonblocking(handle)
+            except BlockingIOError:
+                yield False
+                return
         try:
-            unlock_file(self._handle)
+            yield True
         finally:
-            self._handle.close()
-            self._handle = None
+            unlock_file(handle)
 
 
 def _is_due(record: ProviderThreadRecord, cutoff: datetime) -> bool:
@@ -330,3 +354,13 @@ def _utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         raise ValueError("provider thread timestamps must include a timezone")
     return value.astimezone(UTC)
+
+
+if __name__ == "__main__":
+    result = AgentCliThreadCleanup(Path(sys.argv[1])).run(blocking=False)
+    if result.errors:
+        print(
+            f"{datetime.now(UTC).isoformat()} Codex cleanup left {result.pending} pending "
+            f"and {result.malformed} malformed record(s)",
+            file=sys.stderr,
+        )

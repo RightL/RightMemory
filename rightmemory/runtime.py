@@ -20,7 +20,7 @@ from .agent_cli import CliAgentExecutor, NO_SESSION_RIGHTMEMORY_SESSION_ID
 from .codex_sdk import CodexSdkRunner
 from .automatic_effects import PUBLISH_EFFECT, apply_memory_operation_effect
 from .config import CURATION_PARENT_ROLE, CURATOR_ROLES, RuntimeConfig, load_config
-from .debug import DebugTrace
+from .debug import DebugTrace, ServiceRequestError
 from .isolated_write import IsolatedWriteResult, IsolatedWriteSupervisor, MainMemoryDirtyError
 from .learning import DOMAIN_ROLES
 from .prompt import build_instructions
@@ -500,6 +500,9 @@ class RightMemoryRuntime:
                 else:
                     run_callback = direct_callback
                 result, post_sync = self._run_locked_turn(run_callback, isolate_write=isolate_write)
+            except ServiceRequestError as exc:
+                self._trace("run_failed", **exc.diagnostics())
+                raise
             except Exception as exc:
                 self._trace("run_failed", error_type=type(exc).__name__, error=str(exc))
                 raise
@@ -536,14 +539,17 @@ class RightMemoryRuntime:
                     if self.config.agent_cli is None and self.config.model_id is None:
                         raise
                     is_decision = isinstance(exc, DecisionServiceError)
+                    details = exc.diagnostics()
                     logging.getLogger(__name__).warning(
-                        "%s failed; using the configured agent retriever for this query",
+                        "%s failed (%s). Using the configured agent retriever for this query.",
                         "Decision service" if is_decision else "Embedding service",
+                        ", ".join(f"{key}={value}" for key, value in details.items() if value is not None),
                     )
                     self._trace(
                         "embedding_retrieval_fallback",
                         backend="agent",
                         reason="decision_service_error" if is_decision else "embedding_service_error",
+                        **details,
                     )
                     return self._run_retrieve_fallback(session_id, message, include_returned=include_returned)
                 self._trace("embedding_retrieval_finished", result_count=len(result.entries),

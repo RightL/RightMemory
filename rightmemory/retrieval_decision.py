@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .config import DecisionRetrieveConfig
+from .debug import ServiceRequestError, service_request
 from .retrieval_index import RetrievalEntry
 
 
@@ -37,7 +38,7 @@ HELPFUL_QUESTION: dict[str, Any] = {
 MAX_RESPONSE_BYTES = 1024 * 1024
 
 
-class DecisionServiceError(RuntimeError):
+class DecisionServiceError(ServiceRequestError):
     """The configured decision service did not complete a valid request."""
 
 
@@ -147,7 +148,8 @@ class RetrievalDecider:
         kept: list[RetrievalEntry] = []
         try:
             for entry in entries:
-                score = self.client.score_helpful(query, entry.text)
+                with service_request(SYSTEM_ONE_PATH):
+                    score = self.client.score_helpful(query, entry.text)
                 if score >= self.config.threshold:
                     kept.append(entry)
         except BaseException as exc:

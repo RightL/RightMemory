@@ -173,7 +173,9 @@ class CodexAppServerClient:
                 if not reader.is_alive():
                     stream.close()
 
-        if returncode != 0:
+        # Terminating an unresponsive server can produce a nonzero exit. Keep
+        # the original protocol error instead of replacing it with stderr.
+        if returncode != 0 and startup_error is None:
             detail = "".join(stderr_lines).strip() or f"exit status {returncode}"
             startup_error = f"Codex App Server exited with status {returncode}: {detail}"
         if parse_errors and startup_error is None:

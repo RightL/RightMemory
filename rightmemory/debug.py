@@ -2,11 +2,45 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError, URLError
 
 from .session import _ensure_runtime_gitignore, _fsync_directory, _safe_session_id
+
+
+class ServiceRequestError(RuntimeError):
+    """Carry diagnostics separately from exception text, which may contain service data."""
+
+    endpoint: str | None = None
+    duration_ms: float | None = None
+
+    def diagnostics(self) -> dict[str, Any]:
+        cause = self.__cause__ or self
+        if isinstance(cause, URLError) and isinstance(cause.reason, BaseException):
+            cause = cause.reason
+        return {
+            "endpoint": self.endpoint,
+            "duration_ms": self.duration_ms,
+            "error_type": type(cause).__name__,
+            "http_status": cause.code if isinstance(cause, HTTPError) else None,
+        }
+
+
+@contextmanager
+def service_request(endpoint: str) -> Iterator[None]:
+    """Use only fixed route names here. URLs, payloads and error bodies stay private."""
+    started = time.perf_counter()
+    try:
+        yield
+    except ServiceRequestError as exc:
+        exc.endpoint = endpoint
+        exc.duration_ms = round((time.perf_counter() - started) * 1000, 3)
+        raise
 
 
 class DebugTrace:

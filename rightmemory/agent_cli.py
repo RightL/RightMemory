@@ -661,21 +661,11 @@ class CliAgentExecutor:
         return mapping
 
     def _run_opportunistic_cleanup(self) -> None:
-        cleanup = AgentCliThreadCleanup(self.state_root)
         try:
-            if not cleanup.has_expired_codex_threads():
-                return
-            result = cleanup.run()
+            AgentCliThreadCleanup(self.state_root).schedule()
         except Exception as exc:
             print(
-                f"Warning: RightMemory Codex thread cleanup failed: {type(exc).__name__}: {exc}",
-                file=sys.stderr,
-            )
-            return
-        if result.errors:
-            print(
-                f"Warning: RightMemory Codex thread cleanup left {result.pending} pending "
-                f"and {result.malformed} malformed record(s)",
+                f"Warning: could not schedule RightMemory Codex thread cleanup: {type(exc).__name__}: {exc}",
                 file=sys.stderr,
             )
 

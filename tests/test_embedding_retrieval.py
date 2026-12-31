@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 from fastapi.testclient import TestClient
 
@@ -244,6 +245,40 @@ class EmbeddingRetrievalTests(unittest.TestCase):
             runtime.cleanup()
         path = MessageSessionStore(self.root, "retrieve-embedding").paths("failed-request").history
         self.assertFalse(path.exists())
+
+    def test_service_diagnostics_identify_the_request_without_logging_sensitive_details(self):
+        config = RuntimeConfig(
+            role="retrieve", memory_root=self.root, retrieve_backend="embedding", debug_trace=True,
+            embedding=EmbeddingRetrieveConfig("http://private.invalid", api_key="private-key"),
+            runtime_mode="cli-agent", agent_cli=AgentCliConfig("codex"),
+        )
+        with patch.object(RightMemoryRuntime, "_pull_file_views_for_retrieve"), \
+                patch.object(RightMemoryRuntime, "_run_retrieve_fallback", return_value="recovered"):
+            runtime = RightMemoryRuntime(config)
+            self.addCleanup(runtime.cleanup)
+            client = runtime._embedding_retriever.client
+            for method, endpoint, error, expected, status in (
+                ("info", "/info", URLError(TimeoutError("private-timeout")), "TimeoutError", None),
+                ("embed", "/embed", HTTPError("http://private.invalid", 503, "busy", {},
+                                             io.BytesIO(b'{"detail":"private-response"}')), "HTTPError", 503),
+                ("rerank", "/rerank", ConnectionResetError("private-reset"), "ConnectionResetError", None),
+            ):
+                with self.subTest(method=method), \
+                        patch.object(client.opener, "open", side_effect=error), \
+                        patch.object(runtime._embedding_retriever, "client", self.client), \
+                        patch.object(self.client, method, getattr(client, method)), \
+                        self.assertLogs("rightmemory.runtime", level="WARNING") as logs:
+                    self.assertEqual(runtime.run_session_turn(method, "private-input"), "recovered")
+                trace = self.root / ".runtime" / "debug" / "retrieve" / f"{method}.jsonl"
+                events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+                event, = [row for row in events if row["event"] == "embedding_retrieval_fallback"]
+                self.assertEqual(event["endpoint"], endpoint)
+                self.assertEqual(event["error_type"], expected)
+                self.assertEqual(event["http_status"], status)
+                self.assertGreaterEqual(event["duration_ms"], 0)
+                self.assertIn(endpoint, logs.output[0])
+                self.assertIn(expected, logs.output[0])
+                self.assertNotIn("private", json.dumps(event) + str(logs.output))
 
     def test_cli_agent_installation_can_use_embedding_without_a_provider(self):
         config = RuntimeConfig(role="retrieve", runtime_mode="cli-agent", memory_root=self.root,

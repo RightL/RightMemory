@@ -265,6 +265,16 @@ for line in sys.stdin:
         self.assertEqual([result.deleted for result in results], [False, False])
         self.assertTrue(all("TimeoutError" in result.error for result in results))
 
+    def test_forced_shutdown_does_not_hide_timeout_behind_startup_warning(self):
+        process = FakeProcess('{"id":0,"result":{}}\n', stderr="startup warning", returncode=1)
+        with tempfile.TemporaryDirectory() as tempdir, \
+                patch("rightmemory.codex_app_server.subprocess.Popen", return_value=process), \
+                patch("rightmemory.codex_app_server._wait_for_responses", side_effect=TimeoutError("stalled")):
+            [result] = CodexAppServerClient(Path(tempdir)).delete_threads(["pending"])
+        self.assertFalse(result.deleted)
+        self.assertIn("TimeoutError", result.error)
+        self.assertNotIn("startup warning", result.error)
+
     def test_missing_initialize_response_fails_closed(self):
         process = FakeProcess('{"id":1,"result":{}}\n')
         with tempfile.TemporaryDirectory() as tempdir:
