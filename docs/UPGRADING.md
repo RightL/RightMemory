@@ -39,9 +39,14 @@ an older `PURSUITS.md`. Move those entries outside the block to make them
 retrievable. Reinstall leaves existing files as found and adds no missing examples.
 
 [Install from a settings file](../README.md#install-from-a-settings-file)
-with `--config <settings.toml>` for a fresh store. Global Codex registration
-now requires explicit `--codex-mcp`. Reinstall with the same mode and paths
-and omit both flags. Existing stores keep their settings and registration.
+with `--config <settings.toml>` for a fresh store. Add `--codex-mcp`,
+`--claude-mcp` or both to connect all projects in the chosen clients
+and preapprove Retrieve and Submit by default. Claude Code uses
+`rightmemory mcp --root <memory-root>` to keep the store fixed across projects.
+Reinstall with the same mode and paths, omitting `--config` and MCP flags.
+Existing stores keep their settings and registrations. To connect another
+client or change approvals, see [manual MCP setup](MCP.md#manual-registration).
+
 To change models, edit the local `rightmemory.toml`. Use `[agent_cli]` for
 general defaults and `[update.agent_cli]` for configured Update and Maintenance.
 Explicit role overrides, including `[curation-parent.agent_cli]`, take
