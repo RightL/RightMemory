@@ -7,8 +7,8 @@ if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction Sile
 
 if ($args -contains "-h" -or $args -contains "--help") {
   Write-Host "Usage: .\install.ps1 [--mode assistant|cli-agent|standalone] [<memory-root> <skills-target>]"
-  Write-Host "Setup: .\install.ps1 --mode cli-agent|standalone --config <settings.toml> [--codex-mcp] [--maintenance | --no-maintenance] [--yes] [--check-writes] [<memory-root> <skills-target>]"
-  Write-Host "--codex-mcp connects all Codex projects and preapproves RightMemory retrieval and submission."
+  Write-Host "Setup: .\install.ps1 --mode cli-agent|standalone --config <settings.toml> [--codex-mcp] [--claude-mcp] [--maintenance | --no-maintenance] [--yes] [--check-writes] [<memory-root> <skills-target>]"
+  Write-Host "Use --codex-mcp, --claude-mcp or both to connect all projects and preapprove RightMemory retrieval and submission."
   Write-Host "Automatic maintenance is strongly recommended and defaults to on for new setups. Use --no-maintenance to opt out."
   Write-Host "--yes accepts the selected settings. --check-writes tests CLI agents on a disposable store."
   exit 0

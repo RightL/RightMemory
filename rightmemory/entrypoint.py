@@ -23,12 +23,9 @@ def main(argv: list[str] | None = None) -> int:
         return curation_main(remaining[1:], profile_name=profile_name)
     if remaining[:1] == ["validate"]:
         try:
-            parser = argparse.ArgumentParser(prog="rightmemory validate")
-            parser.add_argument("--root", type=Path)
-            parser.parse_args(remaining[1:])
             from .validation import validate_memory_root
 
-            result = validate_memory_root(_validation_root(profile_name, remaining[1:]))
+            result = validate_memory_root(_command_root(profile_name, remaining))
             print(result.report)
             return 0 if result.ok else 1
         except (ValueError, ProfileError, OSError, RuntimeError, UnicodeError) as exc:
@@ -52,14 +49,10 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if remaining[:1] == ["mcp"]:
         try:
-            active = resolve_memory_root(
-                profile_name=profile_name,
-                cwd=Path.cwd(),
-                default_root=default_memory_root(),
-            )
+            root = _command_root(profile_name, remaining)
             from .mcp import mcp_main
 
-            return mcp_main(active.memory_root, remaining[1:])
+            return mcp_main(root)
         except (ValueError, ProfileError, FileNotFoundError, RuntimeError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -75,10 +68,10 @@ def _parse_global_args(argv: list[str]) -> tuple[str | None, list[str]]:
     return namespace.profile, remaining
 
 
-def _validation_root(profile_name: str | None, argv: list[str]) -> Path:
-    parser = argparse.ArgumentParser(add_help=False)
+def _command_root(profile_name: str | None, argv: list[str]) -> Path:
+    parser = argparse.ArgumentParser(prog=f"rightmemory {argv[0]}")
     parser.add_argument("--root", type=Path)
-    namespace, _remaining = parser.parse_known_args(argv)
+    namespace = parser.parse_args(argv[1:])
     if namespace.root is not None:
         return namespace.root.expanduser().resolve()
     active = resolve_memory_root(

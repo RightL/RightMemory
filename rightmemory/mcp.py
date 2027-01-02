@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import shlex
 import time
 from contextlib import asynccontextmanager
@@ -233,12 +232,7 @@ def create_mcp_server(
     return server
 
 
-def mcp_main(memory_root: Path, argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="rightmemory mcp",
-        description="Serve RightMemory ordinary-agent tools over local MCP stdio.",
-    )
-    parser.parse_args([] if argv is None else argv)
+def mcp_main(memory_root: Path) -> int:
     backend = DefaultMcpBackend(Path(memory_root).expanduser().resolve())
     try:
         create_mcp_server(memory_root, backend=backend).run(transport="stdio")

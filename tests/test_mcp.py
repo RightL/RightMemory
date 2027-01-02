@@ -634,7 +634,7 @@ class McpEntrypointTests(unittest.TestCase):
             "DefaultMcpBackend",
             return_value=backend,
         ), patch.object(mcp_module, "create_mcp_server", return_value=server):
-            result = mcp_module.mcp_main(Path("/memory"), [])
+            result = mcp_module.mcp_main(Path("/memory"))
 
         self.assertEqual(result, 0)
         server.run.assert_called_once_with(transport="stdio")
@@ -654,7 +654,7 @@ class McpEntrypointTests(unittest.TestCase):
             return_value=backend,
         ), patch.object(mcp_module, "create_mcp_server", return_value=server):
             with self.assertRaisesRegex(RuntimeError, "server failed"):
-                mcp_module.mcp_main(Path("/memory"), [])
+                mcp_module.mcp_main(Path("/memory"))
 
         backend.close.assert_called_once_with()
 
@@ -670,7 +670,16 @@ class McpEntrypointTests(unittest.TestCase):
             result = entrypoint.main(["--profile", "project", "mcp"])
 
         self.assertEqual(result, 0)
-        run.assert_called_once_with(root, [])
+        run.assert_called_once_with(root)
+
+    def test_explicit_mcp_root_overrides_project_profile(self):
+        root = Path("selected store").resolve()
+        with patch.object(entrypoint, "resolve_memory_root") as resolve, patch(
+            "rightmemory.mcp.mcp_main", return_value=0,
+        ) as run:
+            self.assertEqual(entrypoint.main(["mcp", "--root", str(root)]), 0)
+        resolve.assert_not_called()
+        run.assert_called_once_with(root)
 
 
 if __name__ == "__main__":

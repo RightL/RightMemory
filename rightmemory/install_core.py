@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Literal
 
 from . import config
-from .codex_setup import CodexSetupPlan, plan_codex_setup
 from .learning import learning_files, learning_validation_errors
+from .mcp_setup import MCP_CLIENTS, McpSetupPlan, client_home, plan_mcp_setup
 from .platform import prepare_command
 from .profiles import STARTER_DOCUMENTS, initialize_root_documents
 
@@ -63,7 +63,7 @@ class InstallConfig:
     maintenance: bool | None
     yes: bool
     check_writes: bool
-    codex_mcp: bool = False
+    mcp_clients: tuple[str, ...] = ()
 
 
 def _confirm(question: str, *, default: bool = False) -> bool:
@@ -180,9 +180,10 @@ class Installer:
         self.runtime_venv = self.runtime_home / "venv"
         self.runtime_python: Path | None = None
         stamp = self.memory_root / ".runtime" / "install.stamp"
-        self.codex_mcp = mode != "assistant" and stamp.is_file() and not stamp.is_symlink() and (
-            "codex_mcp=true" in _read_utf8(stamp).splitlines()
-        )
+        self.mcp_clients = ()
+        if mode != "assistant" and stamp.is_file() and not stamp.is_symlink():
+            lines = _read_utf8(stamp).splitlines()
+            self.mcp_clients = tuple(client for client in MCP_CLIENTS if f"{client}_mcp=true" in lines)
 
     def run(self, *, setup: InstallConfig | None = None) -> None:
         self._require_valid_learning()
@@ -192,10 +193,10 @@ class Installer:
         if not setup and (self.memory_root / "rightmemory.toml").is_file():
             config.load_curation_maintenance_config(self.memory_root)
         self._require_installable_tasks(allow_running_configured=True)
-        codex = None
+        mcp = None
         if setup:
-            config_text, codex = self._prepare_config(target, setup)
-            self.codex_mcp = codex is not None
+            config_text, mcp = self._prepare_config(target, setup)
+            self.mcp_clients = setup.mcp_clients
 
         with self._curation_install_boundary() as worker_was_running:
             self._require_installable_tasks()
@@ -204,8 +205,8 @@ class Installer:
                 self._require_fresh_root(self._inspect_target())
                 # Avoid leaving a bootstrapped root on a package installation failure.
                 self._install_runtime()
-                if codex:
-                    codex.require_current()
+                if mcp:
+                    mcp.require_current()
                 self._require_fresh_root(self._inspect_target())
                 destination = self.memory_root / "rightmemory.toml"
                 fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -220,13 +221,13 @@ class Installer:
             if not setup:
                 self._install_runtime()
             self._install_skills()
-            if codex:
+            if mcp:
                 try:
-                    codex.apply()
-                except (OSError, ValueError) as exc:
+                    mcp.apply()
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                     raise InstallError(
-                        f"The memory root is already initialized, but Codex setup failed. {exc}\n"
-                        "Check the current Codex files and manually add only the missing changes "
+                        f"The memory root is already initialized, but MCP setup failed. {exc}\n"
+                        "Check the current client settings and manually add only the missing changes "
                         "from the preview above. Preserve existing settings. Do not rerun --config."
                     ) from exc
             self._warn_if_command_not_on_path()
@@ -243,19 +244,20 @@ class Installer:
             raise InstallError("--config is for a fresh memory root only. Reinstall without --config "
                                "to preserve the existing root and settings.")
 
-    def _prepare_config(self, target: InstallTarget, setup: InstallConfig) -> tuple[str, CodexSetupPlan | None]:
+    def _prepare_config(self, target: InstallTarget, setup: InstallConfig) -> tuple[str, McpSetupPlan | None]:
         self._require_fresh_root(target)
-        codex = None
-        if setup.codex_mcp:
+        mcp = None
+        if setup.mcp_clients:
             python = self.runtime_venv / ("Scripts/python.exe" if self.is_windows else "bin/python")
-            codex = plan_codex_setup(self.memory_root, python)
-            print("Enable RightMemory across all Codex projects, with one personal memory store.")
-            print("New tool approvals let Codex retrieve context and submit evidence without asking each time.")
-            print(codex.preview())
+            mcp = plan_mcp_setup(setup.mcp_clients, self.memory_root, python)
+            clients = " and ".join(MCP_CLIENTS[name] for name in setup.mcp_clients)
+            print(f"Enable one personal RightMemory store across all projects in {clients}.")
+            print("New approvals allow retrieval and submission without asking each time.")
+            print(mcp.preview())
         text = _read_install_config(setup, self.mode)
         if not setup.yes and not _confirm("Install RightMemory with the settings above?"):
             raise InstallError("installation cancelled. No changes made.")
-        return text, codex
+        return text, mcp
 
     def _check_setup(self, check_writes: bool) -> None:
         assert self.runtime_python is not None
@@ -633,7 +635,7 @@ class Installer:
                 ("maintain-pursuit-map", "maintain-pursuit-map"),
                 ("rightmemory-manager", "rightmemory-manager"),
             ):
-                if self.codex_mcp and skill_name == "rightmemory-auto-orchestrator":
+                if self.mcp_clients and skill_name == "rightmemory-auto-orchestrator":
                     continue
                 self._install_skill(
                     self.repo_root / "skills" / source_directory / "SKILL.md",
@@ -718,8 +720,8 @@ class Installer:
             datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             + f"\nmode={self.mode}\nrepo={self.repo_root}\n"
         )
-        if self.codex_mcp:
-            stamp += "codex_mcp=true\n"
+        for client in self.mcp_clients:
+            stamp += f"{client}_mcp=true\n"
         install_stamp = runtime_dir / "install.stamp"
         _write_utf8(install_stamp, stamp)
         print(f"  [refresh] {install_stamp}")
@@ -732,11 +734,12 @@ class Installer:
         print("Done. Next steps:")
         print(f"  1. Check the memory root: {self.memory_root}")
         print("     Keep real content outside the marked examples in MEMORY.md, PURSUITS.md and learning/.")
-        if self.codex_mcp:
-            print("  2. Restart Codex to load the global RightMemory MCP connection.")
+        if self.mcp_clients:
+            clients = " and ".join(MCP_CLIENTS[name] for name in self.mcp_clients)
+            print(f"  2. Restart {clients} to load the global RightMemory MCP connection.")
             print("  3. Run rightmemory status to check progress.")
             print(f"     Installed command: {self.runtime_command}")
-            print(f"Reinstall with --mode {self.mode} and the same paths, omitting --config and --codex-mcp.")
+            print(f"Reinstall with --mode {self.mode} and the same paths, omitting --config and MCP flags.")
             return
         if self.mode == "assistant":
             print("  2. Enable the installed rightmemory-assistant skill in your assistant.")
@@ -875,8 +878,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--mode", choices=("assistant", "cli-agent", "standalone"), default="standalone")
     parser.add_argument("--config", type=Path, help="rightmemory.toml template for a fresh memory root")
-    parser.add_argument("--codex-mcp", action="store_true",
-                        help="connect all Codex projects and preapprove RightMemory retrieval and submission")
+    for client, label in MCP_CLIENTS.items():
+        parser.add_argument(f"--{client}-mcp", action="append_const", const=client, dest="mcp_clients",
+                            help=f"connect all {label} projects and preapprove RightMemory retrieval and submission")
     maintenance = parser.add_mutually_exclusive_group()
     maintenance.add_argument("--maintenance", action="store_true", default=None,
                              help="enable automatic maintenance (recommended default)")
@@ -888,8 +892,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.config and args.mode == "assistant":
         parser.error("--config requires --mode cli-agent or standalone")
-    if not args.config and (args.maintenance is not None or args.yes or args.check_writes or args.codex_mcp):
-        parser.error("--maintenance, --no-maintenance, --yes, --check-writes and --codex-mcp require --config")
+    args.mcp_clients = tuple(name for name in MCP_CLIENTS if name in (args.mcp_clients or ()))
+    if not args.config and (args.maintenance is not None or args.yes or args.check_writes or args.mcp_clients):
+        parser.error("--maintenance, --no-maintenance, --yes, --check-writes and MCP flags require --config")
     if len(args.paths) not in {0, 2}:
         parser.error("provide either no paths or both <memory-root> and <skills-target>")
     if args.mode == "assistant" and not args.paths:
@@ -913,12 +918,12 @@ def main(argv: list[str] | None = None) -> int:
             ]
         repo_root = Path(__file__).resolve().parents[1]
         installer = Installer(repo_root, args.mode, memory_root, skills_targets)
-        if not args.paths and (args.codex_mcp or installer.codex_mcp):
-            codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
-            installer.skills_targets = [_resolved_path(codex_home / "skills")]
+        clients = args.mcp_clients or installer.mcp_clients
+        if not args.paths and clients:
+            installer.skills_targets = [client_home(name) / "skills" for name in clients]
         if args.config:
             setup = InstallConfig(_resolved_path(args.config), args.maintenance, args.yes,
-                                  args.check_writes, args.codex_mcp)
+                                  args.check_writes, args.mcp_clients)
             installer.run(setup=setup)
         else:
             installer.run()

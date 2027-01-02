@@ -694,6 +694,8 @@ def build_claude_command(
         _validate_uuid(fork_provider_session_id)
     command = ["claude", "-p", "--output-format", "json"]
     _append_model(command, config)
+    # Internal roles must not re-enter the host's daily memory workflow.
+    command.extend(["--disallowedTools", "mcp__rightmemory__*"])
     command.extend(["--permission-mode", _claude_permission_mode(role)])
     session_flag = "--resume" if resume else "--session-id"
     command.extend([session_flag, provider_session_id])

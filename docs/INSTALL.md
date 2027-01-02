@@ -28,7 +28,8 @@ fresh store in its own directory outside other Git repositories.
 | User's goal | Recommended setup |
 | --- | --- |
 | Use an existing Codex account across projects | `cli-agent` with `--codex-mcp`. One personal store serves all Codex projects. |
-| Use a Claude Code account | `cli-agent` with the daily CLI skill in Claude Code's skills directory. |
+| Use a Claude Code account across projects | `cli-agent` with `--claude-mcp`. Check that `claude` is on PATH. |
+| Share one store across Codex and Claude Code | Include both MCP flags in the same installation. Choose the provider separately. |
 | Use a model API or a local model server | `standalone` with [API settings](../README.md#standalone-config). |
 | Have the current assistant supply its own agents and file tools | Follow [Assistant execution](ASSISTANT_EXECUTION.md). Use `assistant` with both paths and no `--config`. |
 
@@ -64,11 +65,10 @@ Explain the proposed client, scope, data destinations and maintenance behavior
 in plain language. Group any unresolved choices in one message. Reuse prior
 answers and permissions.
 
-- **Global access.** Confirm the intended scope before enabling all Codex
-  projects. `--codex-mcp` changes MCP settings and global instructions in
-  `CODEX_HOME` or `~/.codex`. By default, it lets Codex retrieve context
-  and submit evidence without asking each time. Choose one daily entry
-  per client conversation.
+- **Global access.** Confirm which clients should use the store across all
+  projects. Each [MCP flag](MCP.md) registers the server, adds global
+  instructions and preapproves Retrieve and Submit by default. Choose
+  one daily entry per client conversation.
 - **Data sharing.** Embedding and reranking can process queries and source text
   from the entire store. Decision receives queries and full candidate entries.
   Confirm any previously unapproved destinations before connecting. Model
@@ -87,7 +87,7 @@ For an agent without interactive input, use `--yes` once the selected changes
 are authorized. Set `$settingsFile` to the actual absolute TOML path first.
 For interactive setup, omit `--yes` and let the user review the settings.
 
-**Fresh Codex install across all projects only**
+**Fresh Codex install across all projects**
 
 ```powershell
 .\install.ps1 --mode cli-agent --config "$settingsFile" --codex-mcp --yes
@@ -97,19 +97,19 @@ For interactive setup, omit `--yes` and let the user review the settings.
 bash ./install.sh --mode cli-agent --config "$settingsFile" --codex-mcp --yes
 ```
 
-**Fresh Claude Code install with the daily CLI skill**
+**Fresh Claude Code install across all projects**
 
 ```powershell
-.\install.ps1 --mode cli-agent --config "$settingsFile" --yes "$HOME\.rightmemory" "$HOME\.claude\skills"
+.\install.ps1 --mode cli-agent --config "$settingsFile" --claude-mcp --yes
 ```
 
 ```bash
-bash ./install.sh --mode cli-agent --config "$settingsFile" --yes "$HOME/.rightmemory" "$HOME/.claude/skills"
+bash ./install.sh --mode cli-agent --config "$settingsFile" --claude-mcp --yes
 ```
 
 **API models** use `--mode standalone --config "$settingsFile" --yes` with the API settings file.
-Choose `--codex-mcp` only for global Codex access. For a single client's
-daily CLI skill, pass the root and that client's skills directory as the
+Use either or both MCP flags with either backend. For a single client's
+daily CLI skill, omit the MCP flags and pass the root and that client's skills directory as the
 last two arguments. See [all options](../README.md#install-modes).
 
 When the template omits `[curation.maintenance].enabled`, pressing Enter at
@@ -124,7 +124,7 @@ After a successful install, go to [verification](#4-verify-and-report).
 
 ## Existing installations
 
-Read the installed mode and any `codex_mcp=true` marker in
+Read the installed mode and any `codex_mcp=true` or `claude_mcp=true` markers in
 `.runtime/install.stamp`. Identify the original root and skills target from
 the current setup. If the requested setup already works, proceed to verification.
 
@@ -162,9 +162,10 @@ rightmemory status
    For an existing or edited store, [check the role settings](#check-existing-role-settings)
    locally. A valid store can still lack `rightmemory.toml` or a writer.
 3. **Client connection.** For skills, check the expected daily skill in the
-   selected directory and confirm the client can load it. For global Codex
-   MCP, check the command, working directory, `RIGHTMEMORY_ROOT` and usage
-   instruction. Check the [two tool approvals](MCP.md#manual-registration)
+   selected directory and confirm the client can load it. For Codex MCP,
+   check the command, working directory and `RIGHTMEMORY_ROOT`. For Claude Code,
+   run `claude mcp get rightmemory` and check the user scope, connection and
+   `--root` path. Check the global instruction and [two tool approvals](MCP.md#manual-registration)
    and preserve existing user choices. After a restart, check for
    `rightmemory_retrieve` and `rightmemory_submit` in a fresh session.
    Report a pending restart if needed.

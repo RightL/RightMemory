@@ -4,29 +4,35 @@ For native assistant execution, use `rightmemory assistant --root /absolute/memo
 
 The `rightmemory mcp` server described below keeps the existing internal role backend and its ordinary-agent contract.
 
-When you [install with `--codex-mcp`](../README.md#install-from-a-settings-file),
-the installer previews and registers `mcp_servers.rightmemory` in the active
-Codex home. It uses the installed Python by absolute path, sets the working
-directory and `RIGHTMEMORY_ROOT` to the personal store, and appends the usage
-instruction to the active global guidance file. A conflicting registration
-stops setup. Restart Codex after confirming these changes. Skip manual
-registration and the daily CLI skill in that setup.
+## Automatic registration
 
-The installer sets `approval_mode = "approve"` for `rightmemory_retrieve`
-and `rightmemory_submit` so Codex can call them without asking each time.
-It leaves global approval settings and all other tools unchanged. If a
-matching registration already sets `default_tools_approval_mode`, the
-installer keeps that policy. Otherwise it adds only missing tool sections.
-Managed Codex policies can still require review.
+For a [fresh store](../README.md#install-from-a-settings-file), select
+`--codex-mcp`, `--claude-mcp` or both. The installer previews the changes,
+registers the installed Python by absolute path, and adds a global usage
+instruction in each client. By default it preapproves only
+`rightmemory_retrieve` and `rightmemory_submit`. Managed policies can
+still require review. A conflicting registration stops setup.
 
-Internal Codex role threads disable the named `rightmemory` server on start,
-fork and resume so they cannot call back into the same memory workflow.
-The optional text filter disables all MCP servers for its own thread.
+- **Codex** uses `config.toml` in `CODEX_HOME` or `~/.codex`. The working
+  directory and `RIGHTMEMORY_ROOT` point at the store. The installer keeps
+  an explicit `default_tools_approval_mode` and existing tool settings.
+- **Claude Code** uses `claude mcp add --scope user` to register the
+  server. The installer adds missing rules to `permissions.allow` in
+  `settings.json` and the instruction to `CLAUDE.md` in `CLAUDE_CONFIG_DIR`
+  or `~/.claude`. It respects existing allow, ask and deny rules. Check
+  for project servers named `rightmemory` because [Claude Code gives
+  those registrations precedence](https://code.claude.com/docs/en/mcp#user-scope).
+
+Restart each selected client. Skip manual registration and the daily CLI
+skill in that setup. Internal Codex threads disable the `rightmemory`
+server and internal Claude Code runs deny its tools so neither can call
+back into the same workflow. The optional text filter disables all MCP
+servers for its own thread.
 
 ## Manual registration
 
 Use this path for a client you want to connect to an existing configured
-store, or a fresh install where you omitted `--codex-mcp`. Check for an
+store, or a fresh install where you omitted that client's MCP flag. Check for an
 existing registration first. The client needs the installed command and
 the intended root. RightMemory uses the models in that root's
 `rightmemory.toml` even when the host runs a different model.
@@ -37,7 +43,9 @@ The local MCP stdio server uses the official MCP Python SDK v2.
 rightmemory mcp
 ```
 
-The server resolves its Memory root once at startup through the same rules as the CLI:
+Use `rightmemory mcp --root <memory-root>` to select one store regardless of
+the working directory. Without `--root`, the server resolves its Memory
+root once at startup in this order.
 
 1. an explicit `--profile`;
 2. the nearest project `.rightmemory-profile`;
@@ -68,12 +76,34 @@ For a named profile, use `"args": ["--profile", "my-project", "mcp"]`.
 Use the absolute installed command if the client cannot find `rightmemory`
 on its path.
 
-For **Codex across all projects**, the [installer](../rightmemory/codex_setup.py)
-uses the following layout in the active Codex home's `config.toml`.
 Replace both placeholders with absolute paths. Use the Python executable
 inside the [installed virtual environment](../README.md#runtime-and-command-paths)
 (`Scripts\python.exe` on Windows or `bin/python` on Unix). Keep the virtual
 environment path even if the executable is a symlink.
+
+For **Claude Code across all projects**, register the server once.
+
+```bash
+claude mcp add --scope user rightmemory -- "<runtime-python>" -I -X utf8 -m rightmemory.entrypoint mcp --root "<memory-root>"
+```
+
+For automatic approval, merge the following names into `permissions.allow`
+in your user `settings.json`. Preserve other entries and any explicit
+restrictions. Run `claude mcp get rightmemory` to check the connection.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "mcp__rightmemory__rightmemory_retrieve",
+      "mcp__rightmemory__rightmemory_submit"
+    ]
+  }
+}
+```
+
+For **Codex across all projects**, the [installer](../rightmemory/mcp_setup.py)
+uses the following layout in the active Codex home's `config.toml`.
 
 ```toml
 [mcp_servers.rightmemory]

@@ -26,7 +26,7 @@ and [how to verify the result](docs/INSTALL.md#4-verify-and-report).
 
 ### Install from a settings file
 
-For a **new store with Codex across all projects**, sign in to Codex and
+For a **new store across projects**, sign in to Codex or Claude Code and
 install [Git and uv](#prerequisites). Extract the package or clone
 [the repository](https://github.com/RightL/RightMemory). Open a terminal
 in the directory containing the install scripts.
@@ -34,6 +34,12 @@ in the directory containing the install scripts.
 Use the actual path of your supplied TOML file in place of the example path
 below. If you have no file, save a [settings example](#settings-file-examples)
 as `rightmemory-install.toml` in your home directory first.
+
+The commands below connect Codex. For Claude Code, replace `--codex-mcp`
+with `--claude-mcp` and make sure `claude` is on your PATH. Use both flags
+to share one store across both clients. The settings file selects the
+model provider independently. To use your Claude Code account, set
+`provider = "claude"` under `[agent_cli]`.
 
 **Windows PowerShell**
 
@@ -47,11 +53,10 @@ as `rightmemory-install.toml` in your home directory first.
 bash ./install.sh --mode cli-agent --config "$HOME/rightmemory-install.toml" --codex-mcp
 ```
 
-Review the models, any service addresses and the proposed global Codex changes.
-By default, `--codex-mcp` lets Codex retrieve context and submit evidence
-across projects without asking each time. It leaves global approval settings
-unchanged. [Existing settings and managed policies](docs/MCP.md) can still
-require review.
+Review the models, service addresses and proposed client changes.
+Each MCP flag lets the selected client retrieve context and submit evidence
+across projects without asking each time by default. [Existing rules and
+managed policies](docs/MCP.md) can still require review.
 
 The installer checks configured retrieval services with synthetic text.
 **We strongly recommend automatic maintenance.** Updates can keep adding
@@ -62,12 +67,12 @@ without further approval. Answer **no** to disable it. Weekly maintenance
 defaults to off. Updates run when a batch is ready regardless of this choice.
 
 Confirm the installation, run `rightmemory status` and check the reported
-memory directory. Restart Codex and check for `rightmemory_retrieve` and
+memory directory. Restart each selected client and check for `rightmemory_retrieve` and
 `rightmemory_submit` in a new session.
 The installer has already registered MCP and added the usage instruction.
 Skip manual registration and the daily CLI skill in this setup.
 
-For Claude Code, an API model, or the current assistant's own agents, see
+For the CLI skill, an API model, or the current assistant's own agents, see
 [install modes](#install-modes). To update an existing store, follow
 [the reinstall instructions](docs/INSTALL.md#existing-installations).
 
@@ -162,7 +167,7 @@ Choose the mode by how the user wants RightMemory to run its roles.
 
 | Mode | When to use it | Daily entry |
 | --- | --- | --- |
-| `cli-agent` | Use an existing Codex or Claude Code account. | `rightmemory-auto-orchestrator` or [Codex MCP](docs/MCP.md). |
+| `cli-agent` | Use an existing Codex or Claude Code account. | `rightmemory-auto-orchestrator` or [MCP](docs/MCP.md). |
 | `standalone` | Use [API models](#standalone-config) through the local Pydantic AI runtime. This is the installer default. | The same CLI skill or MCP. |
 | `assistant` | Use the current [assistant's agents and file tools](docs/ASSISTANT_EXECUTION.md). | `rightmemory-assistant`, also used with native assistant MCP. |
 
@@ -174,14 +179,15 @@ The Bash and PowerShell installers accept the same options. Run
 | `--mode cli-agent`, `--mode standalone` or `--mode assistant` | Select who runs the roles. |
 | `<memory-root> <skills-target>` | Supply both directories or neither. Assistant mode requires both. |
 | `--config <file>` | Initialize a fresh store with the supplied settings in `cli-agent` or `standalone` mode. The options below require `--config`. |
-| `--codex-mcp` | Register one store across all Codex projects, preapprove Retrieve and Submit by default, add the global usage instruction and skip the daily CLI skill. |
+| `--codex-mcp`, `--claude-mcp` or both | Register one store across all projects in the selected clients, preapprove Retrieve and Submit by default, add the global usage instruction and skip the daily CLI skill. |
 | `--maintenance` or `--no-maintenance` | Enable [automatic maintenance](#curation-execution-and-recovery) (recommended default) or turn it off. |
 | `--yes` | Accept the installation without prompts. Automatic maintenance defaults to on unless you disable it in the template or with `--no-maintenance`. |
 | `--check-writes` | Spend model allowance on a real Update and Maintenance in a temporary store. Requires CLI agents for all writing roles. |
 
 With no paths, the default store is `~/.rightmemory`. A regular installation
-targets both `~/.codex/skills` and `~/.claude/skills`. The global Codex MCP
-setup targets the active Codex home (`CODEX_HOME` or `~/.codex`) by default.
+targets both `~/.codex/skills` and `~/.claude/skills`. MCP setup installs
+skills in each selected client's active home (`CODEX_HOME` or `~/.codex`
+for Codex, `CLAUDE_CONFIG_DIR` or `~/.claude` for Claude Code).
 All modes install `maintain-rightmemory-system` and the three domain
 maintenance skills. CLI-agent and standalone also install `maintain-pursuit-map`
 and `rightmemory-manager`.
@@ -1272,7 +1278,7 @@ RightMemory/
     └── maintain-work-skills/SKILL.md
 ```
 
-Example layout for a configured store using the daily CLI skill. A Codex MCP
+Example layout for a configured store using the daily CLI skill. An MCP
 installation skips that skill. See [install modes](#install-modes) for other clients.
 
 ```text

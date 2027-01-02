@@ -43,7 +43,7 @@ def _snapshot(root: Path) -> tuple[tuple[str, str, bytes], ...]:
 
 
 class InstallCoreTests(unittest.TestCase):
-    def test_template_install_is_independent_of_codex_registration_and_network_services(self):
+    def test_template_install_is_independent_of_mcp_registration_and_network_services(self):
         for mode, source in (
             ("cli-agent", '[agent_cli]\nprovider = "claude"\n'),
             ("cli-agent", '[agent_cli]\nprovider = "codex"\n'),
@@ -59,7 +59,7 @@ class InstallCoreTests(unittest.TestCase):
                     patch.object(install_core, "_verify_required_commands"),
                     patch.object(Installer, "_install_runtime"),
                     patch.object(Installer, "_check_setup"),
-                    patch.object(install_core, "plan_codex_setup") as register,
+                    patch.object(install_core, "plan_mcp_setup") as register,
                     patch("builtins.print"),
                 ):
                     self.assertEqual(install_core.main([
@@ -80,7 +80,7 @@ class InstallCoreTests(unittest.TestCase):
                     installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                     installer.memory_root.mkdir()
                     (installer.memory_root / "rightmemory.toml").write_bytes(b"# personal config\n")
-                setup = InstallConfig(root / "settings.toml", maintenance=True, yes=True, check_writes=False, codex_mcp=True)
+                setup = InstallConfig(root / "settings.toml", maintenance=True, yes=True, check_writes=False, mcp_clients=("codex",))
                 setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
                 before = _snapshot(root)
                 with (
@@ -103,7 +103,7 @@ class InstallCoreTests(unittest.TestCase):
         for template, error in cases:
             with self.subTest(template=template), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                setup = InstallConfig(root / "settings.toml", maintenance=True, yes=False, check_writes=False, codex_mcp=True)
+                setup = InstallConfig(root / "settings.toml", maintenance=True, yes=False, check_writes=False, mcp_clients=("codex",))
                 setup.template.write_text(template, encoding="utf-8")
                 installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                 with (
@@ -159,7 +159,7 @@ class InstallCoreTests(unittest.TestCase):
                 root = Path(tmp)
                 codex = root / "codex"
                 codex.mkdir()
-                setup = InstallConfig(root / "settings.toml", maintenance=False, yes=True, check_writes=False, codex_mcp=True)
+                setup = InstallConfig(root / "settings.toml", maintenance=False, yes=True, check_writes=False, mcp_clients=("codex",))
                 setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
                 installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
                 settings = codex / "config.toml"
@@ -226,10 +226,38 @@ class InstallCoreTests(unittest.TestCase):
                     self.assertFalse((codex / "skills/rightmemory-auto-orchestrator").exists())
                     self.assertTrue((codex / "skills/maintain-rightmemory-system").is_dir())
 
+    def test_mcp_reinstall_uses_stamped_clients_without_reconfiguring_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            template = home / "settings.toml"
+            template.write_text('[agent_cli]\nprovider = "claude"\n', encoding="utf-8")
+            codex, claude = home / "custom-codex", home / "custom-claude"
+            with (
+                patch.object(os, "environ", {**os.environ, "CODEX_HOME": str(codex), "CLAUDE_CONFIG_DIR": str(claude)}),
+                patch.object(Path, "home", return_value=home),
+                patch.object(install_core, "_verify_required_commands"),
+                patch.object(Installer, "_install_runtime"),
+                patch.object(Installer, "_check_setup"),
+                patch.object(install_core, "plan_mcp_setup") as plan,
+                patch("builtins.print"),
+            ):
+                args = ["--mode", "cli-agent"]
+                self.assertEqual(install_core.main([
+                    *args, "--config", str(template), "--claude-mcp", "--codex-mcp", "--yes",
+                ]), 0)
+                for client in (codex, claude):
+                    (client / "skills/maintain-rightmemory/SKILL.md").unlink()
+                self.assertEqual(install_core.main(args), 0)
+                plan.assert_called_once()
+                self.assertEqual(set(plan.call_args.args[0]), {"claude", "codex"})
+                for client in (codex, claude):
+                    self.assertTrue((client / "skills/maintain-rightmemory/SKILL.md").is_file())
+                    self.assertFalse((client / "skills/rightmemory-auto-orchestrator").exists())
+
     def test_config_setup_rechecks_new_root_after_confirmation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            setup = InstallConfig(root / "settings.toml", maintenance=True, yes=False, check_writes=False, codex_mcp=True)
+            setup = InstallConfig(root / "settings.toml", maintenance=True, yes=False, check_writes=False, mcp_clients=("codex",))
             setup.template.write_text(SERVICE_CONFIG, encoding="utf-8")
             installer = Installer(REPO_ROOT, "cli-agent", root / "memory", [root / "skills"])
             memory = installer.memory_root / "MEMORY.md"
