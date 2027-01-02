@@ -14,6 +14,7 @@ import tomllib
 _AUTO_USE = "Read the RightMemory MCP tool instructions, then automatically use the RightMemory MCP tools according to those instructions."
 # Isolate imports from the current project, and force UTF-8 for Windows stdio.
 _MCP_ARGS = ["-I", "-X", "utf8", "-m", "rightmemory.entrypoint", "mcp"]
+_AUTO_APPROVED_TOOLS = ("rightmemory_retrieve", "rightmemory_submit")
 
 
 def _read(path: Path) -> bytes | None:
@@ -111,7 +112,7 @@ def _plan_server(path: Path, memory_root: Path, runtime_python: Path) -> _Additi
     # Do not resolve the venv Python symlink to the system interpreter.
     command = str(runtime_python.absolute())
     root = str(memory_root.absolute())
-    text = (
+    registration = (
         "[mcp_servers.rightmemory]\n"
         f"command = {json.dumps(command, ensure_ascii=False)}\n"
         f"cwd = {json.dumps(root, ensure_ascii=False)}\n"
@@ -123,15 +124,26 @@ def _plan_server(path: Path, memory_root: Path, runtime_python: Path) -> _Additi
         servers = tomllib.loads((before or b"").decode("utf-8-sig")).get("mcp_servers", {})
         if not isinstance(servers, dict):
             raise ValueError(f"Invalid mcp_servers in {path}")
-        if "rightmemory" in servers:
-            server = servers["rightmemory"]
-            if (isinstance(server, dict) and server.get("command") == command
-                    and server.get("cwd") == root and server.get("args") == _MCP_ARGS
-                    and server.get("enabled", True) is True
-                    and isinstance(server.get("env"), dict) and server["env"].get("RIGHTMEMORY_ROOT") == root):
-                return _Addition(path, before, "")
+        server = servers.get("rightmemory", {})
+        if "rightmemory" not in servers:
+            additions = [registration]
+        elif (isinstance(server, dict) and server.get("command") == command
+              and server.get("cwd") == root and server.get("args") == _MCP_ARGS
+              and server.get("enabled", True) is True
+              and isinstance(server.get("env"), dict) and server["env"].get("RIGHTMEMORY_ROOT") == root):
+            additions = []
+        else:
             raise ValueError(f"Conflicting mcp_servers.rightmemory in {path}. Review the existing connection first.")
-        edit = _Addition(path, before, text)
+
+        # Keep explicit server defaults and existing tool settings. Future tools get no grant.
+        tools = server.get("tools", {})
+        if not isinstance(tools, dict):
+            raise ValueError(f"Invalid mcp_servers.rightmemory.tools in {path}")
+        if "default_tools_approval_mode" not in server:
+            for name in _AUTO_APPROVED_TOOLS:
+                if name not in tools:
+                    additions.append(f'[mcp_servers.rightmemory.tools.{name}]\napproval_mode = "approve"')
+        edit = _Addition(path, before, "\n\n".join(additions))
         # A valid inline mcp_servers table cannot be extended with another table.
         tomllib.loads(edit.after().decode("utf-8-sig"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:

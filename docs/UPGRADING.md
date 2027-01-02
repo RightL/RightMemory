@@ -40,8 +40,11 @@ retrievable. Reinstall leaves existing files as found and adds no missing exampl
 
 [Install from a settings file](../README.md#install-from-a-settings-file)
 with `--config <settings.toml>` for a fresh store. Global Codex registration
-now requires explicit `--codex-mcp`. Reinstall with the same mode and paths
-and omit both flags. Existing stores keep their settings and registration.
+requires explicit `--codex-mcp` and now preapproves Retrieve and Submit by
+default. Reinstall with the same mode and paths and omit both flags.
+Existing stores keep their settings and registration. To enable these
+approvals on an existing connection, see the [tool settings](MCP.md#manual-registration).
+
 To change models, edit the local `rightmemory.toml`. Use `[agent_cli]` for
 general defaults and `[update.agent_cli]` for configured Update and Maintenance.
 Explicit role overrides, including `[curation-parent.agent_cli]`, take

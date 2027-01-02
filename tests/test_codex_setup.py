@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -25,7 +26,7 @@ class CodexSetupTests(unittest.TestCase):
 
     def test_preserves_settings_and_registers_exact_paths_once(self):
         self.codex.mkdir()
-        existing = b'\xef\xbb\xbf# User settings\r\n[mcp_servers.other]\r\ncommand = "other"'
+        existing = b'\xef\xbb\xbfapproval_policy = "on-request"\r\n[mcp_servers.other]\r\ncommand = "other"'
         self.config.write_bytes(existing)
         self.config.chmod(0o600)
         plan = self.plan()
@@ -37,13 +38,43 @@ class CodexSetupTests(unittest.TestCase):
         self.assertTrue(updated.startswith(existing + b"\r\n"))
         if os.name != "nt":
             self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
-        servers = tomllib.loads(updated.decode("utf-8-sig"))["mcp_servers"]
+        settings = tomllib.loads(updated.decode("utf-8-sig"))
+        self.assertEqual(settings["approval_policy"], "on-request")
+        servers = settings["mcp_servers"]
         self.assertEqual(servers["other"], {"command": "other"})
         self.assertEqual(servers["rightmemory"]["command"], str(self.python))
         self.assertEqual(servers["rightmemory"]["cwd"], str(self.memory))
         self.assertEqual(servers["rightmemory"]["args"][-3:], ["-m", "rightmemory.entrypoint", "mcp"])
         self.assertEqual(servers["rightmemory"]["env"]["RIGHTMEMORY_ROOT"], str(self.memory))
+        self.assertNotIn("default_tools_approval_mode", servers["rightmemory"])
+        self.assertEqual(servers["rightmemory"]["tools"], {
+            "rightmemory_retrieve": {"approval_mode": "approve"},
+            "rightmemory_submit": {"approval_mode": "approve"},
+        })
         self.assertTrue(self.guidance.is_file())
+        self.assertEqual(self.plan().changed_paths, ())
+
+    def test_matching_server_keeps_explicit_approval_choices(self):
+        self.codex.mkdir()
+        connection = f"""[mcp_servers.rightmemory]
+command = {json.dumps(str(self.python))}
+cwd = {json.dumps(str(self.memory))}
+args = ["-I", "-X", "utf8", "-m", "rightmemory.entrypoint", "mcp"]
+env = {{ RIGHTMEMORY_ROOT = {json.dumps(str(self.memory))} }}
+"""
+        original = (connection + 'default_tools_approval_mode = "prompt"\n').encode()
+        self.config.write_bytes(original)
+        self.plan().apply()
+        self.assertEqual(self.config.read_bytes(), original)
+
+        self.config.write_text(connection + '[mcp_servers.rightmemory.tools.rightmemory_submit]\n'
+                               'approval_mode = "prompt"\n', encoding="utf-8")
+        self.plan().apply()
+        server = tomllib.loads(self.config.read_text(encoding="utf-8"))["mcp_servers"]["rightmemory"]
+        self.assertEqual(server["tools"], {
+            "rightmemory_retrieve": {"approval_mode": "approve"},
+            "rightmemory_submit": {"approval_mode": "prompt"},
+        })
         self.assertEqual(self.plan().changed_paths, ())
 
     def test_missing_working_directory_is_a_conflict(self):

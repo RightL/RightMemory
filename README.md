@@ -48,6 +48,11 @@ bash ./install.sh --mode cli-agent --config "$HOME/rightmemory-install.toml" --c
 ```
 
 Review the models, any service addresses and the proposed global Codex changes.
+By default, `--codex-mcp` lets Codex retrieve context and submit evidence
+across projects without asking each time. It leaves global approval settings
+unchanged. [Existing settings and managed policies](docs/MCP.md) can still
+require review.
+
 The installer checks configured retrieval services with synthetic text.
 **We strongly recommend automatic maintenance.** Updates can keep adding
 material indefinitely. Press Enter at `Enable automatic maintenance? [Y/n]`
@@ -169,7 +174,7 @@ The Bash and PowerShell installers accept the same options. Run
 | `--mode cli-agent`, `--mode standalone` or `--mode assistant` | Select who runs the roles. |
 | `<memory-root> <skills-target>` | Supply both directories or neither. Assistant mode requires both. |
 | `--config <file>` | Initialize a fresh store with the supplied settings in `cli-agent` or `standalone` mode. The options below require `--config`. |
-| `--codex-mcp` | Register one store across all Codex projects, add the global usage instruction and skip installing the daily CLI skill. |
+| `--codex-mcp` | Register one store across all Codex projects, preapprove Retrieve and Submit by default, add the global usage instruction and skip the daily CLI skill. |
 | `--maintenance` or `--no-maintenance` | Enable [automatic maintenance](#curation-execution-and-recovery) (recommended default) or turn it off. |
 | `--yes` | Accept the installation without prompts. Automatic maintenance defaults to on unless you disable it in the template or with `--no-maintenance`. |
 | `--check-writes` | Spend model allowance on a real Update and Maintenance in a temporary store. Requires CLI agents for all writing roles. |

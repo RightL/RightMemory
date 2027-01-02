@@ -12,6 +12,13 @@ instruction to the active global guidance file. A conflicting registration
 stops setup. Restart Codex after confirming these changes. Skip manual
 registration and the daily CLI skill in that setup.
 
+The installer sets `approval_mode = "approve"` for `rightmemory_retrieve`
+and `rightmemory_submit` so Codex can call them without asking each time.
+It leaves global approval settings and all other tools unchanged. If a
+matching registration already sets `default_tools_approval_mode`, the
+installer keeps that policy. Otherwise it adds only missing tool sections.
+Managed Codex policies can still require review.
+
 Internal Codex role threads disable the named `rightmemory` server on start,
 fork and resume so they cannot call back into the same memory workflow.
 The optional text filter disables all MCP servers for its own thread.
@@ -76,6 +83,12 @@ args = ["-I", "-X", "utf8", "-m", "rightmemory.entrypoint", "mcp"]
 
 [mcp_servers.rightmemory.env]
 RIGHTMEMORY_ROOT = '<memory-root>'
+
+[mcp_servers.rightmemory.tools.rightmemory_retrieve]
+approval_mode = "approve"
+
+[mcp_servers.rightmemory.tools.rightmemory_submit]
+approval_mode = "approve"
 ```
 
 When automatic use is requested, add the following instruction once to the

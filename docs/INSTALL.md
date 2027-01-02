@@ -66,7 +66,9 @@ answers and permissions.
 
 - **Global access.** Confirm the intended scope before enabling all Codex
   projects. `--codex-mcp` changes MCP settings and global instructions in
-  `CODEX_HOME` or `~/.codex`. Choose one daily entry per client conversation.
+  `CODEX_HOME` or `~/.codex`. By default, it lets Codex retrieve context
+  and submit evidence without asking each time. Choose one daily entry
+  per client conversation.
 - **Data sharing.** Embedding and reranking can process queries and source text
   from the entire store. Decision receives queries and full candidate entries.
   Confirm any previously unapproved destinations before connecting. Model
@@ -162,8 +164,10 @@ rightmemory status
 3. **Client connection.** For skills, check the expected daily skill in the
    selected directory and confirm the client can load it. For global Codex
    MCP, check the command, working directory, `RIGHTMEMORY_ROOT` and usage
-   instruction. After a restart, check for `rightmemory_retrieve` and
-   `rightmemory_submit` in a fresh session. Report a pending restart if needed.
+   instruction. Check the [two tool approvals](MCP.md#manual-registration)
+   and preserve existing user choices. After a restart, check for
+   `rightmemory_retrieve` and `rightmemory_submit` in a fresh session.
+   Report a pending restart if needed.
 4. **Live checks.** With `--config` the installer probes configured retrieval
    services using synthetic text. Tool discovery alone proves only visibility.
    Skip live agent calls by default. With permission, `--check-writes` tests

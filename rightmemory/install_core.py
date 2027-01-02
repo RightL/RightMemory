@@ -250,6 +250,7 @@ class Installer:
             python = self.runtime_venv / ("Scripts/python.exe" if self.is_windows else "bin/python")
             codex = plan_codex_setup(self.memory_root, python)
             print("Enable RightMemory across all Codex projects, with one personal memory store.")
+            print("New tool approvals let Codex retrieve context and submit evidence without asking each time.")
             print(codex.preview())
         text = _read_install_config(setup, self.mode)
         if not setup.yes and not _confirm("Install RightMemory with the settings above?"):
@@ -874,7 +875,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--mode", choices=("assistant", "cli-agent", "standalone"), default="standalone")
     parser.add_argument("--config", type=Path, help="rightmemory.toml template for a fresh memory root")
-    parser.add_argument("--codex-mcp", action="store_true", help="connect all Codex projects to this root")
+    parser.add_argument("--codex-mcp", action="store_true",
+                        help="connect all Codex projects and preapprove RightMemory retrieval and submission")
     maintenance = parser.add_mutually_exclusive_group()
     maintenance.add_argument("--maintenance", action="store_true", default=None,
                              help="enable automatic maintenance (recommended default)")
